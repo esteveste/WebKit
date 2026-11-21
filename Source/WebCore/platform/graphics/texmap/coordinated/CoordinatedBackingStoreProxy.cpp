@@ -237,6 +237,16 @@ void CoordinatedBackingStoreProxy::invalidateRegion(const Vector<IntRect, 1>& di
     }
 }
 
+// Bruma (webkit-layers E1-H): the largest integer rect inside a float rect.
+static IntRect insideIntRect(const FloatRect& rect)
+{
+    int x0 = std::ceil(rect.x()), y0 = std::ceil(rect.y());
+    int x1 = std::floor(rect.maxX()), y1 = std::floor(rect.maxY());
+    if (x1 <= x0 || y1 <= y0)
+        return { };
+    return IntRect(x0, y0, x1 - x0, y1 - y0);
+}
+
 void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledVisibleRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Damage& damage, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove)
 {
     float coverAreaMultiplier = MemoryPressureHandler::singleton().isUnderMemoryPressure() ? 1.0f : 2.0f;
@@ -246,7 +256,14 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledV
     IntRect contentsRect = mapFromContents(unscaledContentsRect);
     IntRect visibleRect = mapFromContents(unscaledVisibleRect);
     bool contentsRectChanged = contentsScaleChanged || m_contentsRect != contentsRect;
-    bool geometryChanged = contentsRectChanged || m_visibleRect != visibleRect || m_coverAreaMultiplier != coverAreaMultiplier;
+    IntRect hole;
+    if (m_unscaledHole) {
+        FloatRect scaledHole(*m_unscaledHole);
+        scaledHole.scale(contentsScale);
+        hole = intersection(insideIntRect(scaledHole), contentsRect);
+    }
+    bool geometryChanged = contentsRectChanged || m_visibleRect != visibleRect || m_coverAreaMultiplier != coverAreaMultiplier || m_hole != hole;
+    m_hole = hole;
     if (!geometryChanged && !m_pendingTileCreation)
         return;
 
@@ -260,6 +277,26 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledV
             auto tileSize = computeTileSize(unscaledViewportSize.scaled(m_contentsScale), maxTextureSize);
             tileSizeChanged = m_tileSize != tileSize;
             m_tileSize = WTF::move(tileSize);
+        }
+
+        // Bruma (webkit-layers E1-H): when the hole's sides move (the frame is
+        // resized), a tile that still starts where it did keeps its contents
+        // under its new position, resized if it must be (as an edge tile is
+        // below); the others go. So a resize repaints only the tiles it moves.
+        if (updateHoleGrid() && !tileSizeChanged && !contentsScaleChanged && !m_contentsRect.isEmpty()) {
+            HashMap<IntPoint, Tile> kept;
+            for (auto& [position, tile] : m_tiles) {
+                auto newPosition = tilePositionForPoint(tile.rect.location());
+                auto newRect = tileRectForPosition(newPosition);
+                if (newRect.location() != tile.rect.location() || newRect.isEmpty() || isInHole(newPosition)) {
+                    tilesToRemove.append(tile.id);
+                    continue;
+                }
+                if (newRect.size() != tile.rect.size())
+                    tile.resize(newRect.size());
+                kept.add(newPosition, WTF::move(tile));
+            }
+            m_tiles = WTF::move(kept);
         }
 
         if (tileSizeChanged || contentsScaleChanged || m_contentsRect.isEmpty()) {
@@ -348,7 +385,7 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledV
     Vector<IntPoint> tilePositionsToCreate;
     unsigned requiredTileCount = 0;
     forEachTilePositionInRect(m_coverRect, [&](IntPoint&& position) {
-        if (m_tiles.contains(position))
+        if (m_tiles.contains(position) || isInHole(position))
             return;
 
         ++requiredTileCount;
@@ -545,8 +582,61 @@ IntRect CoordinatedBackingStoreProxy::mapFromContents(const IntRect& rect) const
         rect.height() * m_contentsScale));
 }
 
+// Bruma (webkit-layers E1-H): the edges of one axis of the grid: tiles of
+// tileSize from 0, from the hole's start and from its end, so none straddles
+// a side of the hole.
+static Vector<int> holeGridEdges(int length, int tileSize, int holeStart, int holeEnd)
+{
+    Vector<int> edges;
+    if (length <= 0 || tileSize <= 0)
+        return edges;
+    auto addRun = [&](int start, int end) {
+        for (int at = start; at < end; at += tileSize)
+            edges.append(at);
+    };
+    holeStart = std::clamp(holeStart, 0, length);
+    holeEnd = std::clamp(holeEnd, holeStart, length);
+    addRun(0, holeStart);
+    addRun(holeStart, holeEnd);
+    addRun(holeEnd, length);
+    edges.append(length);
+    return edges;
+}
+
+bool CoordinatedBackingStoreProxy::updateHoleGrid()
+{
+    Vector<int> columns;
+    Vector<int> rows;
+    if (!m_hole.isEmpty() && !m_contentsRect.isEmpty() && !m_tileSize.isEmpty()) {
+        columns = holeGridEdges(m_contentsRect.maxX(), m_tileSize.width(), m_hole.x(), m_hole.maxX());
+        rows = holeGridEdges(m_contentsRect.maxY(), m_tileSize.height(), m_hole.y(), m_hole.maxY());
+    }
+    if (columns == m_columnEdges && rows == m_rowEdges)
+        return false;
+    m_columnEdges = WTF::move(columns);
+    m_rowEdges = WTF::move(rows);
+    return true;
+}
+
+bool CoordinatedBackingStoreProxy::isInHole(const IntPoint& position) const
+{
+    if (m_columnEdges.isEmpty())
+        return false;
+    return m_hole.contains(tileRectForPosition(position));
+}
+
 IntRect CoordinatedBackingStoreProxy::tileRectForPosition(const IntPoint& position) const
 {
+    if (!m_columnEdges.isEmpty()) {
+        if (position.x() < 0 || position.y() < 0 || static_cast<size_t>(position.x()) + 1 >= m_columnEdges.size() || static_cast<size_t>(position.y()) + 1 >= m_rowEdges.size())
+            return { };
+        IntRect rect(m_columnEdges[position.x()], m_rowEdges[position.y()],
+            m_columnEdges[position.x() + 1] - m_columnEdges[position.x()],
+            m_rowEdges[position.y() + 1] - m_rowEdges[position.y()]);
+        rect.intersect(m_contentsRect);
+        return rect;
+    }
+
     IntRect rect(position.x() * m_tileSize.width(),
         position.y() * m_tileSize.height(),
         m_tileSize.width(),
@@ -558,6 +648,16 @@ IntRect CoordinatedBackingStoreProxy::tileRectForPosition(const IntPoint& positi
 
 IntPoint CoordinatedBackingStoreProxy::tilePositionForPoint(const IntPoint& point) const
 {
+    if (!m_columnEdges.isEmpty()) {
+        // The last edge at or before the point, within the grid.
+        auto index = [](const Vector<int>& edges, int value) {
+            auto it = std::upper_bound(edges.begin(), edges.end(), value);
+            int i = static_cast<int>(it - edges.begin()) - 1;
+            return std::clamp(i, 0, static_cast<int>(edges.size()) - 2);
+        };
+        return IntPoint(index(m_columnEdges, point.x()), index(m_rowEdges, point.y()));
+    }
+
     int x = point.x() / m_tileSize.width();
     int y = point.y() / m_tileSize.height();
     return IntPoint(std::max(x, 0), std::max(y, 0));

@@ -48,6 +48,19 @@ public:
 
     static void clampToSizeIfRectIsInfinite(FloatRect&, const FloatSize&);
 
+    // Bruma (webkit-layers E1): hand this layer to the embedder (0: not
+    // exported). E1-H: a descendant marked as its hole is where the
+    // embedder's window shows through, so that part is neither tiled nor
+    // exported.
+    void setExportID(uint64_t);
+    uint64_t exportID() const { return m_exportID; }
+    // Step 2: a place for the embedder's content (a window), with where the
+    // content goes in this layer and its clip (0: not a hole).
+    void setExportHoleID(uint64_t);
+    uint64_t exportHoleID() const { return m_exportHoleID; }
+    void setExportHoleContents(const std::optional<FloatRect>&, const FloatRoundedRect&);
+    void setExportBox(const std::optional<FloatRect>&); // Bruma (webkit-layers X3)
+
 private:
     bool isGraphicsLayerCoordinated() const override { return true; }
 
@@ -172,6 +185,7 @@ private:
         Shape,
         TileCoverage,
         Transform,
+        Export, // Bruma (webkit-layers E1)
     };
 
     enum class ScheduleFlush : bool { No, Yes };
@@ -202,8 +216,14 @@ private:
 
     bool updateBackingStoresIfNeeded();
     bool updateBackingStoreIfNeeded();
+    std::optional<FloatRect> exportHoleRect() const; // Bruma (webkit-layers E1-H)
 
     const Ref<CoordinatedPlatformLayer> m_platformLayer;
+    uint64_t m_exportID { 0 }; // Bruma (webkit-layers E1)
+    uint64_t m_exportHoleID { 0 };
+    std::optional<FloatRect> m_exportHoleContents;
+    FloatRoundedRect m_exportHoleClip;
+    std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)
     EnumSet<Change> m_pendingChanges;
     bool m_hasDescendantsWithPendingChanges { false };
     bool m_hasDescendantsWithPendingTilesCreation { false };

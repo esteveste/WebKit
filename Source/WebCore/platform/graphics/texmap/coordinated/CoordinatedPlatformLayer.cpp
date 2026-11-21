@@ -391,6 +391,39 @@ void CoordinatedPlatformLayer::setOpacity(float opacity)
     notifyCompositionRequired();
 }
 
+void CoordinatedPlatformLayer::setExportID(uint64_t exportID, uint64_t holeID, const std::optional<FloatRect>& holeContents, const FloatRoundedRect& holeClip)
+{
+    assertIsHeld(m_lock);
+    if (m_exportID == exportID && m_exportHoleID == holeID && m_exportHoleContents == holeContents && m_exportHoleClip == holeClip)
+        return;
+
+    m_exportID = exportID;
+    m_exportHoleID = holeID;
+    m_exportHoleContents = holeContents;
+    m_exportHoleClip = holeClip;
+    m_pendingChanges.add(Change::ExportID);
+    notifyCompositionRequired();
+}
+
+void CoordinatedPlatformLayer::setExportHoleRect(const std::optional<FloatRect>& rect, const std::optional<FloatRect>& box)
+{
+    assertIsMainThread();
+    bool holeChanged;
+    {
+        Locker locker { m_lock };
+        holeChanged = m_exportHoleRect != rect;
+        if (!holeChanged && m_exportBoxRect == box)
+            return;
+        m_exportHoleRect = rect;
+        m_exportBoxRect = box;
+        m_pendingChanges.add(Change::ExportID);
+    }
+    // The tiles are laid out around the hole.
+    if (holeChanged)
+        m_needsTilesUpdate = true;
+    notifyCompositionRequired();
+}
+
 void CoordinatedPlatformLayer::setBlendMode(BlendMode blendMode)
 {
     assertIsHeld(m_lock);
@@ -773,6 +806,10 @@ const Vector<Ref<CoordinatedPlatformLayer>>& CoordinatedPlatformLayer::children(
 void CoordinatedPlatformLayer::setEventRegion(const EventRegion& eventRegion)
 {
     assertIsHeld(m_lock);
+    // Bruma (webkit-layers X2b): the compositing layer gets it too, for an
+    // export's input area.
+    if (m_eventRegion.region() != eventRegion.region())
+        m_pendingChanges.add(Change::ExportID);
     m_eventRegion = eventRegion;
 }
 
@@ -857,6 +894,8 @@ void CoordinatedPlatformLayer::updateBackingStore()
         contentsScale = m_contentsScale;
         contentsOpaque = m_contentsOpaque;
         backingStoreProxy = m_backingStoreProxy;
+        // Bruma (webkit-layers E1-H): no tiles inside an export's hole.
+        backingStoreProxy->setHole(m_exportID ? m_exportHoleRect : std::nullopt);
     }
 
     Damage damage(size, Damage::Mode::Rectangles);
@@ -1127,6 +1166,9 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
             m_pendingChanges.remove(Change::Opacity);
         }
 
+        // Bruma (webkit-layers E1): exports are a Skia compositor feature.
+        m_pendingChanges.remove(Change::ExportID);
+
         if (m_pendingChanges.contains(Change::BackingStore)) {
             if (m_backingStoreProxy) {
                 if (!m_backingStore)
@@ -1319,6 +1361,14 @@ void CoordinatedPlatformLayer::flushCompositingStateOnSkiaTarget(const OptionSet
         if (m_pendingChanges.contains(Change::Opacity)) {
             layer.setOpacity(m_opacity);
             m_pendingChanges.remove(Change::Opacity);
+        }
+
+        if (m_pendingChanges.contains(Change::ExportID)) {
+            layer.setExportID(m_exportID);
+            layer.setExportHole(m_exportHoleID, m_exportHoleContents.value_or(FloatRect { }), m_exportHoleClip);
+            layer.setExportBox(m_exportBoxRect);
+            layer.setExportInput(m_eventRegion.region().rects());
+            m_pendingChanges.remove(Change::ExportID);
         }
 
         if (m_pendingChanges.contains(Change::BlendMode)) {

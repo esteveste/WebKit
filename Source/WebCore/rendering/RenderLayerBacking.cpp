@@ -108,6 +108,10 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextStream.h>
+#include <wtf/text/StringToIntegerConversion.h>
+#if USE(COORDINATED_GRAPHICS)
+#include "GraphicsLayerCoordinated.h"
+#endif
 
 #if ENABLE(FULLSCREEN_API)
 #include "DocumentFullscreen.h"
@@ -1174,9 +1178,104 @@ void RenderLayerBacking::updateReflectionLayer()
         m_graphicsLayer->setReplicatedByLayer(nullptr);
 }
 
+// Bruma (webkit-layers E1): data-wpe-export="N" (N > 0) hands the element's
+// layer to the embedder: its subtree is painted apart, and the embedder
+// composites it with its properties (the layer table). Step 2:
+// data-wpe-export-hole="N" (N > 0) marks a composited element as a place
+// for content the embedder draws (a window), as a composited replaced element
+// is the place of a <video>'s platform layer: inside an export, the export's
+// pixels are cut around it. Read when the layer's configuration is updated (a
+// style or compositing change, and Element.cpp's attribute hook). A function
+// of this file, not a member, so the patch leaves RenderLayerBacking.h (and
+// the files that include it) alone.
+static void updateExportID(RenderLayerModelObject& renderer, GraphicsLayer* graphicsLayer)
+{
+#if USE(COORDINATED_GRAPHICS)
+    static MainThreadNeverDestroyed<const AtomString> exportAttribute("data-wpe-export"_s);
+    static MainThreadNeverDestroyed<const AtomString> holeAttribute("data-wpe-export-hole"_s);
+    uint64_t exportID = 0;
+    uint64_t holeID = 0;
+    if (RefPtr element = renderer.element()) {
+        exportID = parseInteger<uint64_t>(element->getAttribute(exportAttribute.get())).value_or(0);
+        holeID = parseInteger<uint64_t>(element->getAttribute(holeAttribute.get())).value_or(0);
+    }
+    if (auto* layer = dynamicDowncast<GraphicsLayerCoordinated>(graphicsLayer)) {
+        bool changed = layer->exportID() != exportID;
+        layer->setExportID(exportID);
+        layer->setExportHoleID(holeID);
+        // X2b: the layers of an export keep their event region (where they
+        // take the pointer), which the embedder hit-tests the export with.
+        if (changed)
+            renderer.view().compositor().invalidateEventRegionForAllLayers();
+    }
+#else
+    UNUSED_PARAM(renderer);
+    UNUSED_PARAM(graphicsLayer);
+#endif
+}
+
+// Bruma (webkit-layers X3, step 2): the rects the layer table carries, in the
+// graphics layer's coordinates: an export's own box (its element's border box,
+// without the shadow or overflow it paints), and a hole's content rect (where
+// the embedder's content goes: `contentsBox()`, a replaced element's
+// `replacedContentRect()`) with that content's clip (its inner border's
+// rounded rect, as `updateContentsRects()` clips a replaced element's).
+static void updateExportBox(RenderLayerModelObject& renderer, GraphicsLayer* graphicsLayer, LayoutSize offset, const FloatRect& contentsBox)
+{
+#if USE(COORDINATED_GRAPHICS)
+    auto* layer = dynamicDowncast<GraphicsLayerCoordinated>(graphicsLayer);
+    if (!layer)
+        return;
+    CheckedPtr box = dynamicDowncast<RenderBox>(renderer);
+    if (!layer->exportID() || !box)
+        layer->setExportBox(std::nullopt);
+    else {
+        auto rect = box->borderBoxRect();
+        rect.move(offset);
+        layer->setExportBox(FloatRect(rect));
+    }
+    if (!layer->exportHoleID() || !box) {
+        layer->setExportHoleContents(std::nullopt, FloatRoundedRect());
+        return;
+    }
+    CheckedPtr replaced = dynamicDowncast<RenderReplaced>(*box);
+    auto borderShape = replaced ? replaced->borderShapeForContentClipping(replaced->borderBoxRect()) : BorderShape::shapeForBorderRect(box->style(), box->borderBoxRect());
+    auto clip = borderShape.deprecatedPixelSnappedInnerRoundedRect(box->document().deviceScaleFactor());
+    clip.move(offset);
+    layer->setExportHoleContents(contentsBox, clip);
+#else
+    UNUSED_PARAM(renderer);
+    UNUSED_PARAM(graphicsLayer);
+    UNUSED_PARAM(offset);
+    UNUSED_PARAM(contentsBox);
+#endif
+}
+
+// Bruma (webkit-layers X2b): whether this layer is exported or painted inside
+// an export (its own composited layers: a button with a transition), so its
+// event region is kept for the embedder's hit test.
+#if ENABLE(ASYNC_SCROLLING)
+static bool isInExport(const RenderLayer& owningLayer)
+{
+#if USE(COORDINATED_GRAPHICS)
+    for (auto* layer = &owningLayer; layer; layer = layer->paintOrderParent()) {
+        auto* backing = layer->backing();
+        if (!backing)
+            continue;
+        if (auto* graphicsLayer = dynamicDowncast<GraphicsLayerCoordinated>(backing->graphicsLayer()); graphicsLayer && graphicsLayer->exportID())
+            return true;
+    }
+#else
+    UNUSED_PARAM(owningLayer);
+#endif
+    return false;
+}
+#endif
+
 // This can only update things that don't require up-to-date layout.
 void RenderLayerBacking::updateConfigurationAfterStyleChange()
 {
+    updateExportID(renderer(), m_graphicsLayer.get());
     updateMaskingLayer(renderer().hasMask(), renderer().hasClipPath());
 
     updateReflectionLayer();
@@ -1207,6 +1306,7 @@ bool RenderLayerBacking::updateConfiguration(const RenderLayer* compositingAnces
 
     bool layerConfigChanged = false;
     auto& compositor = this->compositor();
+    updateExportID(renderer(), m_graphicsLayer.get());
 
     if (updateTransformFlatteningLayer(compositingAncestor))
         layerConfigChanged = true;
@@ -1834,6 +1934,7 @@ void RenderLayerBacking::updateGeometry(const RenderLayer* compositedAncestor)
     updateAfterWidgetResize();
 
     positionOverflowControlsLayers();
+    updateExportBox(renderer(), m_graphicsLayer.get(), contentOffsetInCompositingLayer(), snapRectToDevicePixelsIfNeeded(contentsBox(), renderer())); // Bruma (webkit-layers X3)
 
     if (subpixelOffsetFromRendererChanged(oldSubpixelOffsetFromRenderer, m_subpixelOffsetFromRenderer, deviceScaleFactor) && canIssueSetNeedsDisplay())
         setContentsNeedDisplay();
@@ -2171,6 +2272,9 @@ bool RenderLayerBacking::maintainsEventRegion() const
 
     if (paintsIntoCompositedAncestor())
         return false;
+
+    if (isInExport(m_owningLayer))
+        return true;
 
     if (renderer().view().needsEventRegionUpdateForNonCompositedFrame())
         return true;
