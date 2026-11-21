@@ -30,6 +30,8 @@
 #include "Damage.h"
 #include "FloatPoint.h"
 #include "FloatPoint3D.h"
+#include "FloatRect.h"
+#include "FloatRoundedRect.h"
 #include "FloatSize.h"
 #include "PlatformLayerIdentifier.h"
 #include "TextureMapperAnimation.h"
@@ -149,6 +151,12 @@ public:
     void setPreserves3D(bool) WTF_REQUIRES_LOCK(m_lock);
     void setBackfaceVisibility(bool) WTF_REQUIRES_LOCK(m_lock);
     void setOpacity(float) WTF_REQUIRES_LOCK(m_lock);
+    // Bruma (webkit-layers E1): exported (0: not), and step 2: a hole (0:
+    // not), with where its content goes and that content's clip.
+    void setExportID(uint64_t exportID, uint64_t holeID, const std::optional<FloatRect>& holeContents, const FloatRoundedRect& holeClip) WTF_REQUIRES_LOCK(m_lock);
+    // Bruma (webkit-layers E1-H): where an exported layer's window shows
+    // through, in layer coordinates: neither tiled nor exported.
+    void setExportHoleRect(const std::optional<FloatRect>& hole, const std::optional<FloatRect>& box);
     void setBlendMode(BlendMode) WTF_REQUIRES_LOCK(m_lock);
 
     void setContentsVisible(bool) WTF_REQUIRES_LOCK(m_lock);
@@ -263,6 +271,7 @@ private:
         Mask,
         MasksToBounds,
         Opacity,
+        ExportID,
         Position,
         Preserves3D,
         Replica,
@@ -306,6 +315,12 @@ private:
     bool m_preserves3D WTF_GUARDED_BY_LOCK(m_lock) { false };
     bool m_backfaceVisibility WTF_GUARDED_BY_LOCK(m_lock) { true };
     float m_opacity WTF_GUARDED_BY_LOCK(m_lock) { 1. };
+    uint64_t m_exportID WTF_GUARDED_BY_LOCK(m_lock) { 0 };
+    uint64_t m_exportHoleID WTF_GUARDED_BY_LOCK(m_lock) { 0 };
+    std::optional<FloatRect> m_exportHoleContents WTF_GUARDED_BY_LOCK(m_lock);
+    FloatRoundedRect m_exportHoleClip WTF_GUARDED_BY_LOCK(m_lock);
+    std::optional<FloatRect> m_exportHoleRect WTF_GUARDED_BY_LOCK(m_lock);
+    std::optional<FloatRect> m_exportBoxRect WTF_GUARDED_BY_LOCK(m_lock); // Bruma (webkit-layers X3)
     BlendMode m_blendMode WTF_GUARDED_BY_LOCK(m_lock) { BlendMode::Normal };
     bool m_contentsVisible WTF_GUARDED_BY_LOCK(m_lock) { true };
     bool m_contentsOpaque WTF_GUARDED_BY_LOCK(m_lock) { false };

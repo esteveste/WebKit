@@ -2459,6 +2459,11 @@ void Element::attributeChanged(const QualifiedName& name, const AtomString& oldV
         }
         if (CheckedPtr cache = document->existingAXObjectCache(); cache && AXObjectCache::isRelationAttribute(name))
             cache->trackRelationAttributeElement(*this);
+        // Bruma (webkit-layers X3): an element marked (or unmarked) as an
+        // exported layer, or as an export's hole, while it is in the page:
+        // its layer's configuration, which reads the marks, is updated.
+        if (!name.hasPrefix() && (name.localName() == "data-wpe-export"_s || name.localName() == "data-wpe-export-hole"_s))
+            invalidateStyleAndLayerComposition();
         break;
     }
     }

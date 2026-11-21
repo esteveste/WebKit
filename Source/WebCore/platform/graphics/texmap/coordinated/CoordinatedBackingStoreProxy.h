@@ -21,6 +21,7 @@
 
 #if USE(COORDINATED_GRAPHICS)
 #include "FloatPoint.h"
+#include "FloatRect.h"
 #include "IntPoint.h"
 #include "IntPointHash.h"
 #include "IntRect.h"
@@ -90,6 +91,12 @@ public:
 
     void waitUntilPaintingComplete();
 
+    // Bruma (webkit-layers E1-H): the part of the layer the embedder draws
+    // something else over (an exported frame's window), in layer
+    // coordinates. No tile is kept wholly inside it: the tile grid's edges
+    // include its sides, so the tiles are the bands around it.
+    void setHole(const std::optional<FloatRect>& unscaledHole) { m_unscaledHole = unscaledHole; }
+
 private:
     struct Tile {
         Tile() = default;
@@ -145,6 +152,10 @@ private:
     IntRect tileRectForPosition(const IntPoint&) const;
     IntPoint tilePositionForPoint(const IntPoint&) const;
     void forEachTilePositionInRect(const IntRect&, Function<void(IntPoint&&)>&&);
+    // Bruma (webkit-layers E1-H): a grid whose edges include the hole's sides,
+    // empty (the uniform grid) without a hole.
+    bool updateHoleGrid();
+    bool isInHole(const IntPoint&) const;
 
     float m_contentsScale { 1 };
     IntSize m_tileSize;
@@ -155,6 +166,10 @@ private:
     IntRect m_coverRect;
     IntRect m_keepRect;
     HashMap<IntPoint, Tile> m_tiles;
+    std::optional<FloatRect> m_unscaledHole; // Bruma (webkit-layers E1-H)
+    IntRect m_hole;
+    Vector<int> m_columnEdges;
+    Vector<int> m_rowEdges;
     RefPtr<CoordinatedAnimatedBackingStoreClient> m_animatedBackingStoreClient;
     struct {
         Lock lock;

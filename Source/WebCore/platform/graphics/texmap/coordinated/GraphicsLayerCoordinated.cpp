@@ -273,6 +273,74 @@ void GraphicsLayerCoordinated::setBackfaceVisibility(bool backfaceVisibility)
     noteLayerPropertyChanged(Change::BackfaceVisibility, ScheduleFlush::Yes);
 }
 
+void GraphicsLayerCoordinated::setExportID(uint64_t exportID)
+{
+    if (m_exportID == exportID)
+        return;
+    m_exportID = exportID;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
+void GraphicsLayerCoordinated::setExportHoleID(uint64_t holeID)
+{
+    if (m_exportHoleID == holeID)
+        return;
+    m_exportHoleID = holeID;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
+// Bruma (webkit-layers step 2): a hole's content rect and its clip, in this
+// layer's coordinates (set by RenderLayerBacking with its geometry).
+void GraphicsLayerCoordinated::setExportHoleContents(const std::optional<FloatRect>& rect, const FloatRoundedRect& clip)
+{
+    if (m_exportHoleContents == rect && m_exportHoleClip == clip)
+        return;
+    m_exportHoleContents = rect;
+    m_exportHoleClip = clip;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
+// Bruma (webkit-layers X3): its element's border box, in this layer's
+// coordinates (set by RenderLayerBacking with its geometry).
+void GraphicsLayerCoordinated::setExportBox(const std::optional<FloatRect>& box)
+{
+    if (m_exportBox == box)
+        return;
+    m_exportBox = box;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
+// Bruma (webkit-layers E1-H): the content rect of the first descendant that
+// is a hole, in this layer's coordinates, through layers that only
+// translate, for the tiles to be laid out around it. None when it is
+// transformed: the export's tiles then cover it (the layer table says the
+// export's parts could not be cut around it).
+std::optional<FloatRect> GraphicsLayerCoordinated::exportHoleRect() const
+{
+    auto find = [](auto& find, const GraphicsLayer& layer, FloatPoint offset, unsigned depth) -> std::optional<FloatRect> {
+        if (depth > 4 || !layer.childrenTransform().isIdentity())
+            return std::nullopt;
+        offset.move(-layer.boundsOrigin().x(), -layer.boundsOrigin().y());
+        for (auto& child : layer.children()) {
+            auto& coordinated = downcast<GraphicsLayerCoordinated>(child.get());
+            if (!coordinated.transform().isIdentity())
+                continue;
+            auto position = offset;
+            position.moveBy(coordinated.position());
+            if (coordinated.m_exportHoleID && coordinated.m_exportHoleContents) {
+                auto rect = *coordinated.m_exportHoleContents;
+                rect.moveBy(position);
+                rect.move(-coordinated.boundsOrigin().x(), -coordinated.boundsOrigin().y());
+                return rect;
+            }
+            if (auto rect = find(find, coordinated, position, depth + 1))
+                return rect;
+        }
+        return std::nullopt;
+    };
+    return find(find, *this, { }, 0);
+}
+
 void GraphicsLayerCoordinated::setOpacity(float opacity)
 {
     if (m_opacity == opacity)
@@ -1105,6 +1173,9 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
     if (m_pendingChanges.contains(Change::Opacity))
         m_platformLayer->setOpacity(m_opacity);
 
+    if (m_pendingChanges.contains(Change::Export))
+        m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip);
+
     if (m_pendingChanges.contains(Change::BlendMode))
         m_platformLayer->setBlendMode(m_blendMode);
 
@@ -1284,6 +1355,9 @@ bool GraphicsLayerCoordinated::updateBackingStoresIfNeeded()
 
 bool GraphicsLayerCoordinated::updateBackingStoreIfNeeded()
 {
+    // Bruma (webkit-layers E1-H): after every layer committed its geometry.
+    if (m_exportID)
+        m_platformLayer->setExportHoleRect(exportHoleRect(), m_exportBox);
     m_platformLayer->updateBackingStore();
     return m_platformLayer->hasPendingTilesCreation();
 }
