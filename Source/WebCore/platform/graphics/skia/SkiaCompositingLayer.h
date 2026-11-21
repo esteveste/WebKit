@@ -54,6 +54,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/Function.h>
 #include <wtf/HashMap.h>
 #include <wtf/MonotonicTime.h>
+#include <wtf/OptionSet.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/text/CString.h>
@@ -90,6 +91,77 @@ public:
     void setContentsClippingRect(const FloatRoundedRect& rect) { m_contentsClippingRect = rect; }
     void setContentsRectClipsDescendants(bool clips) { m_contentsRectClipsDescendants = clips; }
     void setOpacity(float);
+
+    // Bruma (webkit-layers E1, step 2): a layer exported to the embedder, which
+    // composites it with its properties (the layer table, webkit-layers.md §4).
+    // The tree's walk skips an exported subtree; paintExported() paints it
+    // alone, in its own pixels. Nested exports are not supported.
+    void setExportID(uint64_t id) { m_exportID = id; }
+    // Step 2: a place for content the embedder draws (a window): where the
+    // content goes, and its clip, in layer coordinates (0: not a hole).
+    void setExportHole(uint64_t id, const FloatRect& contents, const FloatRoundedRect& clip)
+    {
+        m_exportHoleID = id;
+        m_exportHoleContents = contents;
+        m_exportHoleClip = clip;
+    }
+    // X3: its element's border box, in layer coordinates: the frame's box.
+    void setExportBox(const std::optional<FloatRect>& box) { m_exportBox = box; }
+    // X2b: where this layer takes the pointer (its event region), in layer
+    // coordinates, for an export's input area.
+    void setExportInput(Vector<IntRect, 1>&& rects) { m_exportInput = WTF::move(rects); }
+    // On the root: whether exported layers are kept out of the tree's walk.
+    // Off, they are painted in place, as with a stock WebKit.
+    void setExportsEnabled(bool enabled) { m_exportsEnabled = enabled; }
+    uint64_t exportID() const { return m_exportID; }
+    // An entry of the layer table. Each has its own pixel space, the layer's
+    // local space times the device scale; every rect of it is in that space.
+    struct Exported {
+        enum class Kind : uint8_t { Contents, Hole };
+        // What applies to it that the table cannot say (the embedder reports
+        // it; a check fails on it).
+        enum class Unrepresented : uint8_t {
+            Clip = 1 << 0, // a second rounded clip, or one under a transform it does not share
+            Mask = 1 << 1, // a mask or clip-path
+            Filter = 1 << 2, // an ancestor's filter
+            Hole = 1 << 3, // a hole its export's parts cannot be cut around
+        };
+        Kind kind { Kind::Contents };
+        uint64_t id { 0 };
+        RefPtr<SkiaCompositingLayer> layer;
+        // From its pixels to the page's device pixels, at this paint's time.
+        TransformationMatrix transform;
+        // From the page's device pixels to its pixels (painting: the walk's
+        // accumulated transform).
+        TransformationMatrix toPixels;
+        // Its opacity and its ancestors', multiplied.
+        float opacity { 1 };
+        // What clips it: a rect in the page's device pixels, and one rounded
+        // rect in its pixels.
+        std::optional<FloatRect> clip;
+        std::optional<FloatRoundedRect> roundedClip;
+        OptionSet<Unrepresented> unrepresented;
+        // Contents: its element's border box (empty: not a box). Hole: where
+        // the content goes.
+        FloatRect rect;
+        // Contents: what it paints, filter outsets included (bounds), as the
+        // parts stored: the bands around its hole (E1-H), else its bounds.
+        IntRect bounds;
+        Vector<IntRect, 4> parts;
+        // Contents: what its subtree changed since the last paint (unset:
+        // unknown, so all of it).
+        std::optional<Damage> damage;
+        // Contents (X2b): where its subtree takes the pointer, its layers'
+        // event regions.
+        Vector<IntRect, 1> input;
+    };
+    // The layer table of this tree, in paint order, computing the tree's
+    // transforms first (the next paint() computes them at the same time, so
+    // it paints what was planned). `deviceScale`: the page's device scale.
+    void collectExportedLayers(Vector<Exported>&, float deviceScale);
+    // Paints this layer and its subtree in its own pixels (`toPixels`, from
+    // the page), without its own opacity, into the canvas.
+    void paintExported(SkCanvas&, const TransformationMatrix& toPixels);
     void setBlendMode(BlendMode);
     void setContentsRect(const FloatRect& rect) { m_contentsRect = rect; }
     void setAnimations(const TextureMapperAnimations& animations) { m_animations = animations; }
@@ -129,6 +201,13 @@ public:
     bool paint(SkCanvas&, std::optional<Damage>& frameDamage, const std::optional<Damage>& priorTargetDamage = std::nullopt, std::optional<SkColor> clearColor = std::nullopt);
 
 private:
+    struct ExportAncestry;
+    void collectExported(Vector<Exported>&, const ExportAncestry&, float deviceScale);
+    IntRect exportedBounds(const TransformationMatrix& toPixels);
+    Vector<IntRect, 4> exportedParts(const IntRect& bounds, const std::optional<FloatRect>& hole);
+    std::optional<Damage> exportedDamage(const IntRect& bounds, const TransformationMatrix& toPixels);
+    bool exportChildrenChanged() const;
+    void collectExportInput(Region&, const TransformationMatrix& toPixels) const;
     using ScopedFlush = SkiaCompositingLayerImageSetBatch::ScopedFlush;
 
     SkiaCompositingLayer() = default;
@@ -163,7 +242,9 @@ private:
         WTF_MAKE_TZONE_ALLOCATED_INLINE(LayerRectTracker);
     public:
         void advanceToNextFrame() { ++m_currentFrameID; }
-        uint64_t generateLayerRectID() { return ++m_lastLayerRectID; }
+        // Bruma (webkit-layers E1): shared by every tracker (the page's and
+        // each export's), so a layer moving between them keeps a unique id.
+        uint64_t generateLayerRectID() { return ++s_lastLayerRectID; }
 
         void recordVisit(uint64_t layerRectID, const FloatRect& rectInFrame);
 
@@ -182,7 +263,7 @@ private:
 
         HashMap<uint64_t, Entry> m_entries;
         uint64_t m_currentFrameID { 0 };
-        uint64_t m_lastLayerRectID { 0 };
+        static inline std::atomic<uint64_t> s_lastLayerRectID { 0 };
     };
 #endif
 
@@ -215,6 +296,8 @@ private:
         TransformationMatrix accumulatedReplicaTransform;
         RefPtr<SkiaCompositingLayer> paintingBackdropForLayer;
         bool skipAfterBackdrop { false };
+        const SkiaCompositingLayer* exportRoot { nullptr }; // Bruma: the export being painted, if any
+        bool skipExported { false }; // Bruma: exported layers are painted apart
         SkiaCompositingLayerImageSetBatch imageSetBatch;
 
         // Painting a backdrop walks the backdrop root's subtree, which reaches the earlier backdrop-filter
@@ -355,6 +438,16 @@ private:
     bool m_contentsRectClipsDescendants { false };
     FloatRoundedRect m_contentsClippingRect;
     float m_opacity { 1 };
+    uint64_t m_exportID { 0 };
+    uint64_t m_exportHoleID { 0 }; // Bruma (webkit-layers step 2)
+    FloatRect m_exportHoleContents;
+    FloatRoundedRect m_exportHoleClip;
+    bool m_paintingAsExportRoot { false }; // its own opacity is the embedder's
+    std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)
+    Vector<IntRect, 1> m_exportInput;
+    bool m_exportsEnabled { false };
+    std::optional<MonotonicTime> m_exportPlanTime; // on the root: the time the exports were planned at
+    bool m_childrenChangedForExport { false }; // since the last paint, for exportSubtreeChanged()
     std::optional<SkBlendMode> m_blendMode;
     std::optional<SkPath> m_clipPath;
     sk_sp<SkImage> m_maskImage;
@@ -397,6 +490,7 @@ private:
     bool m_damagePropagationEnabled { false };
     std::optional<Damage> m_layerDamage;
     std::unique_ptr<LayerRectTracker> m_layerRectTracker;
+    std::unique_ptr<LayerRectTracker> m_exportRectTracker; // Bruma (webkit-layers E1)
     uint64_t m_layerRectID { 0 };
     bool m_groupPropertyChanged { false };
 #endif

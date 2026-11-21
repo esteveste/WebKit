@@ -134,6 +134,7 @@ void SkiaCompositingLayer::setChildren(Vector<Ref<SkiaCompositingLayer>>&& newCh
         child->removeFromParent();
         child->m_parent = this;
     }
+    m_childrenChangedForExport = true; // Bruma (webkit-layers E1)
 }
 
 void SkiaCompositingLayer::removeFromParent()
@@ -412,6 +413,9 @@ float SkiaCompositingLayer::opacityForAnimationsState(const AnimationsState* ani
 
 float SkiaCompositingLayer::opacity() const
 {
+    // Bruma (webkit-layers step 2): an export's own opacity is the embedder's.
+    if (m_paintingAsExportRoot)
+        return 1;
     return opacityForAnimationsState(m_animationsState ? &*m_animationsState : nullptr);
 }
 
@@ -562,7 +566,8 @@ bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMa
 bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameDamage, const std::optional<Damage>& priorTargetDamage, std::optional<SkColor> clearColor)
 {
     // Both walks below assume the animations have been applied and the transforms computed.
-    bool hasRunningAnimations = computeTransformsAndAnimations({ }, { }, MonotonicTime::now());
+    // Bruma (webkit-layers E1): at the time the exports were planned at, if they were.
+    bool hasRunningAnimations = computeTransformsAndAnimations({ }, { }, std::exchange(m_exportPlanTime, std::nullopt).value_or(MonotonicTime::now()));
 
 #if ENABLE(DAMAGE_TRACKING)
     // Collect the damage in a walk of its own first, so it is complete before the walk that draws. Each
@@ -574,6 +579,7 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
         m_layerRectTracker->advanceToNextFrame();
 
         PaintContext collectContext;
+        collectContext.skipExported = m_exportsEnabled;
         collectContext.collectState.emplace(*frameDamage, *m_layerRectTracker);
 
         // Sized like the canvas that will be drawn into, so both walks clip against the same device
@@ -627,6 +633,7 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
         }
 
         PaintContext context;
+        context.skipExported = m_exportsEnabled;
         context.compositingDamageRegion = WTF::move(damageRegion);
 
         recursivePaint(canvas, context);
@@ -1081,7 +1088,9 @@ void SkiaCompositingLayer::paintSelfAndChildren(SkCanvas& canvas, PaintContext& 
             return false;
 
         // We don't need to clip if the clipped area is bigger or equal than the child bounds.
-        auto childMatrix = canvas.getLocalToDeviceAs3x3() * SkM44(m_children[0]->m_transforms.combined).asM33();
+        // Bruma (webkit-layers step 2): with the walk's accumulated transform,
+        // as the clip's own (a replica or an export painted in its pixels).
+        auto childMatrix = canvas.getLocalToDeviceAs3x3() * SkM44(m_children[0]->combinedTransform(context)).asM33();
         FloatRect childBounds;
         if (m_children[0]->m_backingStore)
             childBounds = m_children[0]->m_rect;
@@ -1621,6 +1630,9 @@ void SkiaCompositingLayer::recursivePaint(SkCanvas& canvas, PaintContext& contex
 {
     if (context.skipAfterBackdrop)
         return;
+    // Bruma (webkit-layers E1): an exported layer is painted only by its own walk.
+    if (m_exportID && context.skipExported && context.exportRoot != this)
+        return;
     if (!isVisible())
         return;
 
@@ -1638,6 +1650,391 @@ void SkiaCompositingLayer::recursivePaint(SkCanvas& canvas, PaintContext& contex
 
     if (m_repaintCount)
         paintRepaintCounter(canvas, context);
+}
+
+// Bruma (webkit-layers E1-H): the largest integer rect inside a float rect.
+static IntRect insideIntRect(const FloatRect& rect)
+{
+    int x0 = std::ceil(rect.x()), y0 = std::ceil(rect.y());
+    int x1 = std::floor(rect.maxX()), y1 = std::floor(rect.maxY());
+    if (x1 <= x0 || y1 <= y0)
+        return { };
+    return IntRect(x0, y0, x1 - x0, y1 - y0);
+}
+
+// Bruma (webkit-layers step 2): a layer's matrix on its own plane (z = 0),
+// as Skia draws it (asM33) and as its children get it (combinedForChildren):
+// the matrices of a layer and its descendants are then comparable, and
+// invertible as plane maps.
+static TransformationMatrix onPlane(const TransformationMatrix& matrix)
+{
+    auto plane = matrix;
+    plane.flatten();
+    return plane;
+}
+
+// Whether a plane map takes a rect to a rect on the same axes, not flipped (a
+// translation and a positive scale per axis), to within rounding: two
+// layers on one plane give such a map, through any 3D transform they share.
+static bool isAxisAligned(const TransformationMatrix& matrix)
+{
+    const double w = matrix.m44();
+    if (std::abs(w) < 1e-9)
+        return false;
+    const double scale = std::max(std::abs(matrix.m11()), std::abs(matrix.m22())) / std::abs(w);
+    const double eps = 1e-6;
+    return std::abs(matrix.m14() / w) < eps * 1e-3 && std::abs(matrix.m24() / w) < eps * 1e-3
+        && std::abs(matrix.m12() / w) < eps * scale && std::abs(matrix.m21() / w) < eps * scale
+        && matrix.m11() / w > 0 && matrix.m22() / w > 0;
+}
+
+static FloatRoundedRect mapAxisAligned(const TransformationMatrix& matrix, const FloatRoundedRect& rect)
+{
+    auto radii = rect.radii();
+    radii.scale(matrix.m11() / matrix.m44(), matrix.m22() / matrix.m44());
+    return FloatRoundedRect(matrix.mapRect(rect.rect()), radii);
+}
+
+// What applies to a layer from its ancestors, down the walk: their opacity,
+// what clips it (each clip in its layer's space, with that space's matrix to
+// the page), whether a mask or a filter applies, and the export it is in.
+struct SkiaCompositingLayer::ExportAncestry {
+    float opacity { 1 };
+    Vector<std::pair<FloatRoundedRect, TransformationMatrix>> clips;
+    bool masked { false };
+    bool filtered { false };
+    SkiaCompositingLayer* inExport { nullptr };
+};
+
+void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, float deviceScale)
+{
+    m_exportPlanTime = MonotonicTime::now();
+    computeTransformsAndAnimations({ }, { }, *m_exportPlanTime);
+    collectExported(exported, { }, deviceScale);
+}
+
+// Whether `p` is inside rounded rect `r`, to within `slack` pixels.
+static bool insideRounded(const FloatRoundedRect& r, FloatPoint p, float slack)
+{
+    const auto rect = r.rect();
+    if (p.x() < rect.x() - slack || p.x() > rect.maxX() + slack || p.y() < rect.y() - slack || p.y() > rect.maxY() + slack)
+        return false;
+    // Where in a corner's box, inside its ellipse.
+    auto in = [&](float cx, float cy, FloatSize radii, bool inBox) {
+        if (!inBox || radii.isZero())
+            return true;
+        const float dx = (p.x() - cx) / (radii.width() + slack);
+        const float dy = (p.y() - cy) / (radii.height() + slack);
+        return dx * dx + dy * dy <= 1;
+    };
+    const auto& radii = r.radii();
+    const auto tl = radii.topLeft(), tr = radii.topRight(), bl = radii.bottomLeft(), br = radii.bottomRight();
+    return in(rect.x() + tl.width(), rect.y() + tl.height(), tl, p.x() < rect.x() + tl.width() && p.y() < rect.y() + tl.height())
+        && in(rect.maxX() - tr.width(), rect.y() + tr.height(), tr, p.x() > rect.maxX() - tr.width() && p.y() < rect.y() + tr.height())
+        && in(rect.x() + bl.width(), rect.maxY() - bl.height(), bl, p.x() < rect.x() + bl.width() && p.y() > rect.maxY() - bl.height())
+        && in(rect.maxX() - br.width(), rect.maxY() - br.height(), br, p.x() > rect.maxX() - br.width() && p.y() > rect.maxY() - br.height());
+}
+
+// Two rounded rects' intersection, when it is one: their rects'
+// intersection, each corner rounded as the rounder of the clips whose
+// corner is there. It is the intersection when each of its corners' arcs
+// is inside both (the two are convex, their edges running away from the
+// corner: the arc's points decide it, to 0.01 px).
+static std::optional<FloatRoundedRect> intersectRounded(const FloatRoundedRect& a, const FloatRoundedRect& b)
+{
+    const auto rect = intersection(a.rect(), b.rect());
+    if (rect.isEmpty())
+        return FloatRoundedRect(rect);
+    auto same = [](FloatPoint p, FloatPoint q) {
+        return std::abs(p.x() - q.x()) < 0.01f && std::abs(p.y() - q.y()) < 0.01f;
+    };
+    auto pick = [&](FloatPoint at, FloatPoint fromA, FloatSize radiiA, FloatPoint fromB, FloatSize radiiB) {
+        FloatSize radii;
+        if (same(fromA, at))
+            radii = radiiA;
+        if (same(fromB, at) && radiiB.width() * radiiB.height() > radii.width() * radii.height())
+            radii = radiiB;
+        return radii;
+    };
+    const auto& ra = a.radii();
+    const auto& rb = b.radii();
+    const auto& ar = a.rect();
+    const auto& br = b.rect();
+    FloatRoundedRect candidate(rect, CornerRadii(
+        pick(rect.minXMinYCorner(), ar.minXMinYCorner(), ra.topLeft(), br.minXMinYCorner(), rb.topLeft()),
+        pick(rect.maxXMinYCorner(), ar.maxXMinYCorner(), ra.topRight(), br.maxXMinYCorner(), rb.topRight()),
+        pick(rect.minXMaxYCorner(), ar.minXMaxYCorner(), ra.bottomLeft(), br.minXMaxYCorner(), rb.bottomLeft()),
+        pick(rect.maxXMaxYCorner(), ar.maxXMaxYCorner(), ra.bottomRight(), br.maxXMaxYCorner(), rb.bottomRight())));
+    if (!candidate.isRenderable())
+        return std::nullopt;
+    const auto& radii = candidate.radii();
+    // Each corner: its point (sx, sy pointing out of the rect) and radii.
+    const std::array<std::tuple<FloatPoint, float, float, FloatSize>, 4> corners { {
+        { rect.minXMinYCorner(), -1, -1, radii.topLeft() },
+        { rect.maxXMinYCorner(), 1, -1, radii.topRight() },
+        { rect.minXMaxYCorner(), -1, 1, radii.bottomLeft() },
+        { rect.maxXMaxYCorner(), 1, 1, radii.bottomRight() },
+    } };
+    constexpr int steps = 64;
+    for (const auto& [corner, sx, sy, size] : corners) {
+        const FloatPoint centre(corner.x() - sx * size.width(), corner.y() - sy * size.height());
+        for (int i = 0; i <= steps; ++i) {
+            const float angle = piOverTwoFloat * i / steps;
+            const FloatPoint p(centre.x() + sx * size.width() * std::cos(angle), centre.y() + sy * size.height() * std::sin(angle));
+            if (!insideRounded(a, p, 0.01f) || !insideRounded(b, p, 0.01f))
+                return std::nullopt;
+            if (size.isZero())
+                break;
+        }
+    }
+    return candidate;
+}
+
+// Its pixels to the page (`combined` from its local space, so times the
+// inverse of the device scale), and the clips of `ancestry` resolved for it:
+// a plain clip that stays a rect on screen goes to the page's clip; one that is
+// a rect in its pixels (rounded or not) to its one rounded clip; any other
+// is unrepresented.
+static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, const TransformationMatrix& combined, float deviceScale, const Vector<std::pair<FloatRoundedRect, TransformationMatrix>>& clips)
+{
+    using Unrepresented = SkiaCompositingLayer::Exported::Unrepresented;
+    entry.transform = onPlane(combined);
+    entry.transform.scale(1 / deviceScale);
+    entry.toPixels = entry.transform.inverse().value_or(TransformationMatrix().scale(0));
+    for (const auto& [rect, clipMatrix] : clips) {
+        const auto matrix = onPlane(clipMatrix);
+        if (!rect.hasNonZeroRadii() && isAxisAligned(matrix)) {
+            auto onPage = matrix.mapRect(rect.rect());
+            entry.clip = entry.clip ? intersection(*entry.clip, onPage) : onPage;
+            continue;
+        }
+        auto toEntry = entry.toPixels;
+        toEntry.multiply(matrix);
+        if (!isAxisAligned(toEntry)) {
+            entry.unrepresented.add(Unrepresented::Clip);
+            continue;
+        }
+        auto mapped = mapAxisAligned(toEntry, rect);
+        if (!entry.roundedClip) {
+            entry.roundedClip = mapped;
+            continue;
+        }
+        if (auto both = intersectRounded(*entry.roundedClip, mapped))
+            entry.roundedClip = *both;
+        else
+            entry.unrepresented.add(Unrepresented::Clip);
+    }
+}
+
+void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const ExportAncestry& ancestry, float deviceScale)
+{
+    using Unrepresented = Exported::Unrepresented;
+    // What this layer adds for itself and its subtree.
+    ExportAncestry own = ancestry;
+    own.opacity *= opacity();
+    own.masked |= !!m_mask;
+    own.filtered |= !!filter();
+
+    if (m_exportHoleID) {
+        Exported hole;
+        hole.kind = Exported::Kind::Hole;
+        hole.id = m_exportHoleID;
+        hole.layer = this;
+        hole.opacity = m_visible ? own.opacity : 0;
+        auto clips = ancestry.clips;
+        if (!m_exportHoleClip.rect().isEmpty())
+            clips.append({ m_exportHoleClip, m_transforms.combined });
+        resolveExportedProperties(hole, m_transforms.combined, deviceScale, clips);
+        hole.rect = FloatRect(m_exportHoleContents.x() * deviceScale, m_exportHoleContents.y() * deviceScale, m_exportHoleContents.width() * deviceScale, m_exportHoleContents.height() * deviceScale);
+        if (own.masked)
+            hole.unrepresented.add(Unrepresented::Mask);
+        if (own.filtered)
+            hole.unrepresented.add(Unrepresented::Filter);
+        exported.append(WTF::move(hole));
+    }
+
+    // Its clip of its children, as paintSelfAndChildren() applies it.
+    ExportAncestry forChildren = own;
+    const bool contentsRectClipsDescendants = !m_preserves3D && m_contentsRectClipsDescendants && (m_contentsClippingRect.hasNonZeroRadii() || !m_contentsClippingRect.rect().contains(m_contentsRect));
+    if (contentsRectClipsDescendants)
+        forChildren.clips.append({ m_contentsClippingRect, m_transforms.combined });
+    else if (!m_preserves3D && m_masksToBounds) {
+        auto matrix = m_transforms.combined;
+        matrix.translate(m_boundsOrigin.x(), m_boundsOrigin.y());
+        forChildren.clips.append({ FloatRoundedRect(m_rect), matrix });
+    }
+
+    if (!m_exportID || ancestry.inExport) {
+        for (auto& child : m_children)
+            child->collectExported(exported, forChildren, deviceScale);
+        return;
+    }
+
+    // An export: its own opacity, filter and mask are its pixels' (painted)
+    // except the opacity, which is the embedder's; its ancestors' are the
+    // table's. Its holes follow it in the table.
+    Exported entry;
+    entry.kind = Exported::Kind::Contents;
+    entry.id = m_exportID;
+    entry.layer = this;
+    entry.opacity = m_visible ? own.opacity : 0;
+    resolveExportedProperties(entry, m_transforms.combined, deviceScale, ancestry.clips);
+    if (ancestry.masked)
+        entry.unrepresented.add(Unrepresented::Mask);
+    if (ancestry.filtered)
+        entry.unrepresented.add(Unrepresented::Filter);
+    if (m_exportBox)
+        entry.rect = FloatRect(m_exportBox->x() * deviceScale, m_exportBox->y() * deviceScale, m_exportBox->width() * deviceScale, m_exportBox->height() * deviceScale);
+
+    Vector<Exported> holes;
+    forChildren.inExport = this;
+    for (auto& child : m_children)
+        child->collectExported(holes, forChildren, deviceScale);
+
+    // E1-H: the parts are cut around its first hole, in its pixels, when the
+    // hole is on its axes there (only moved or scaled inside it).
+    std::optional<FloatRect> cut;
+    for (const auto& hole : holes) {
+        if (hole.kind != Exported::Kind::Hole)
+            continue;
+        auto holeToExport = entry.toPixels;
+        holeToExport.multiply(hole.transform);
+        if (isAxisAligned(holeToExport))
+            cut = holeToExport.mapRect(hole.rect);
+        else
+            entry.unrepresented.add(Unrepresented::Hole);
+        break;
+    }
+    entry.bounds = exportedBounds(entry.toPixels);
+    entry.parts = exportedParts(entry.bounds, cut);
+    entry.damage = exportedDamage(entry.bounds, entry.toPixels);
+    Region input;
+    collectExportInput(input, entry.toPixels);
+    entry.input = input.rects();
+    exported.append(WTF::move(entry));
+    exported.appendVector(WTF::move(holes));
+}
+
+// E1-H: the bands around the hole (top and bottom at full width, then the
+// sides between them), cut at the whole pixels inside it. The whole bounds
+// without one.
+Vector<IntRect, 4> SkiaCompositingLayer::exportedParts(const IntRect& bounds, const std::optional<FloatRect>& cut)
+{
+    if (bounds.isEmpty())
+        return { };
+    if (!cut)
+        return { bounds };
+    auto hole = intersection(insideIntRect(*cut), bounds);
+    if (hole.isEmpty())
+        return { bounds };
+    Vector<IntRect, 4> parts;
+    auto add = [&](IntRect&& rect) {
+        if (!rect.isEmpty())
+            parts.append(WTF::move(rect));
+    };
+    add(IntRect(bounds.x(), bounds.y(), bounds.width(), hole.y() - bounds.y()));
+    add(IntRect(bounds.x(), hole.maxY(), bounds.width(), bounds.maxY() - hole.maxY()));
+    add(IntRect(bounds.x(), hole.y(), hole.x() - bounds.x(), hole.height()));
+    add(IntRect(hole.maxX(), hole.y(), bounds.maxX() - hole.maxX(), hole.height()));
+    return parts;
+}
+
+// What it and its subtree paint, in its pixels, filter outsets included.
+IntRect SkiaCompositingLayer::exportedBounds(const TransformationMatrix& toPixels)
+{
+    if (!m_contentsVisible)
+        return { };
+    ComputeOverlapRegionData data {
+        .mode = ComputeOverlapRegionMode::Union,
+        .clipBounds = IntRect(-(1 << 20), -(1 << 20), 1 << 21, 1 << 21),
+        .overlapRegion = { },
+        .nonOverlapRegion = { },
+        .canvasTransform = { }
+    };
+    computeOverlapRegions(data, toPixels, IncludesReplica::Yes);
+    return data.overlapRegion.bounds();
+}
+
+// X2b: the event regions of this layer and its subtree, in the export's
+// pixels, as the scrolling tree hit-tests them (a layer transformed inside the
+// export gives the bounds of its region). What the scrolling tree reads,
+// whatever is drawn: a transparent element takes the pointer as on the page.
+void SkiaCompositingLayer::collectExportInput(Region& input, const TransformationMatrix& toPixels) const
+{
+    auto matrix = toPixels;
+    matrix.multiply(onPlane(m_transforms.combined));
+    for (const auto& rect : m_exportInput)
+        input.unite(enclosingIntRect(matrix.mapRect(FloatRect(rect))));
+    for (const auto& child : m_children)
+        child->collectExportInput(input, toPixels);
+}
+
+bool SkiaCompositingLayer::exportChildrenChanged() const
+{
+    if (m_childrenChangedForExport)
+        return true;
+    if (m_replica && m_replica->exportChildrenChanged())
+        return true;
+    for (const auto& child : m_children) {
+        if (child->exportChildrenChanged())
+            return true;
+    }
+    return false;
+}
+
+// The damage walk paint() runs for the page, run on the export alone, in its
+// pixels, with a tracker of its own (the page's walk skips the export).
+// Collected with the export's bounds moved to the origin; the tracker's rects
+// are in those coordinates, so a change of its bounds repaints it whole.
+std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds, const TransformationMatrix& toPixels)
+{
+#if ENABLE(DAMAGE_TRACKING)
+    if (!m_damagePropagationEnabled || bounds.isEmpty())
+        return std::nullopt;
+    const bool fresh = !m_exportRectTracker;
+    if (fresh)
+        m_exportRectTracker = makeUnique<LayerRectTracker>();
+    m_exportRectTracker->advanceToNextFrame();
+
+    Damage damage(bounds.size(), Damage::Mode::Rectangles);
+    PaintContext context;
+    context.exportRoot = this;
+    context.skipExported = true;
+    context.accumulatedReplicaTransform = TransformationMatrix().translate(-bounds.x(), -bounds.y()).multiply(toPixels);
+    context.collectState.emplace(damage, *m_exportRectTracker);
+    SkNoDrawCanvas canvas(bounds.width(), bounds.height());
+    SetForScope paintingAsExportRoot(m_paintingAsExportRoot, true);
+    recursivePaint(canvas, context);
+    m_exportRectTracker->damageStaleLayerRectsAndAdvanceEntries(damage);
+    resolveBackdropDamage(context.collectState->backdropRectsInFrame, damage);
+
+    if (fresh || exportChildrenChanged())
+        return std::nullopt;
+    Damage moved(IntRect(bounds.location(), bounds.size()), Damage::Mode::Rectangles);
+    for (auto rect : damage) {
+        rect.moveBy(bounds.location());
+        moved.add(rect);
+    }
+    return moved;
+#else
+    UNUSED_PARAM(bounds);
+    UNUSED_PARAM(toPixels);
+    return std::nullopt;
+#endif
+}
+
+void SkiaCompositingLayer::paintExported(SkCanvas& canvas, const TransformationMatrix& toPixels)
+{
+    PaintContext context;
+    context.exportRoot = this;
+    context.skipExported = true;
+    // In its own pixels: every layer of it is drawn with the page-to-pixels
+    // matrix before its own, the mechanism replicas use; and without its
+    // own opacity, which the embedder applies.
+    context.accumulatedReplicaTransform = toPixels;
+    SetForScope paintingAsExportRoot(m_paintingAsExportRoot, true);
+    recursivePaint(canvas, context);
+    context.imageSetBatch.flushIfNeeded(canvas);
 }
 
 void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data, const TransformationMatrix& accumulatedReplicaTransform, IncludesReplica includesReplica, IncludesFilterOutsets includesFilterOutsets)
@@ -1871,6 +2268,7 @@ void SkiaCompositingLayer::paintWith3DRenderingContext(SkCanvas& canvas, PaintCo
 
 void SkiaCompositingLayer::recursiveCleanUpAfterPaint()
 {
+    m_childrenChangedForExport = false; // Bruma (webkit-layers E1)
 #if ENABLE(DAMAGE_TRACKING)
     m_layerDamage = std::nullopt;
     m_groupPropertyChanged = false;
