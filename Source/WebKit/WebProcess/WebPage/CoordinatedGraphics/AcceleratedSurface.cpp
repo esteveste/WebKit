@@ -182,12 +182,49 @@ AcceleratedSurface::RenderTargetShareableBuffer::RenderTargetShareableBuffer(Acc
     glGenFramebuffers(1, &m_fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
 
+    // Bruma (#52): Skia draws with a stencil buffer at most, never depth, so
+    // a target gets a stencil buffer only. Stock gives each one a full-size
+    // packed depth and stencil buffer, which costs about what its colour
+    // does (a 1080p page's two targets: 25 MB). WEBKIT_TARGET_DEPTH=none
+    // gives it none (Skia then clips without a stencil), =full stock's.
+    static const int depthMode = [] {
+        const char* value = getenv("WEBKIT_TARGET_DEPTH");
+        if (value && !strcmp(value, "none"))
+            return 0;
+        if (value && !strcmp(value, "full"))
+            return 2;
+        return 1;
+    }();
+    if (!depthMode)
+        return;
+
     glGenRenderbuffers(1, &m_depthStencilBuffer);
     glBindRenderbuffer(GL_RENDERBUFFER, m_depthStencilBuffer);
+    if (depthMode == 1) {
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, size.width(), size.height());
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_depthStencilBuffer);
+        return;
+    }
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, size.width(), size.height());
 
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_depthStencilBuffer);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_depthStencilBuffer);
+}
+
+// Bruma (#52): a driver that takes no stencil-only buffer beside this colour
+// buffer gets stock's packed depth and stencil one instead.
+static void ensureCompleteStencil(GLuint depthStencilBuffer, const IntSize& size)
+{
+    if (!depthStencilBuffer || glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        return;
+    GLint depthType = GL_NONE;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &depthType);
+    if (depthType != GL_NONE)
+        return;
+    glBindRenderbuffer(GL_RENDERBUFFER, depthStencilBuffer);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, size.width(), size.height());
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthStencilBuffer);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthStencilBuffer);
 }
 
 AcceleratedSurface::RenderTargetShareableBuffer::~RenderTargetShareableBuffer()
@@ -215,6 +252,7 @@ void AcceleratedSurface::RenderTargetShareableBuffer::initializeColorBuffer(EGLI
     else
         glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, m_size.width(), m_size.height());
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_colorBuffer);
+    ensureCompleteStencil(m_depthStencilBuffer, m_size);
 
     if (m_surface->useSkia())
         createSkiaSurfaceForFramebuffer(m_fbo);
