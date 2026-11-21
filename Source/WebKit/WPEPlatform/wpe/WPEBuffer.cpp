@@ -29,6 +29,7 @@
 #include <wtf/glib/GRefPtr.h>
 #include <wtf/glib/GWeakPtr.h>
 #include <wtf/glib/WTFGType.h>
+#include <wtf/Vector.h>
 #include <wtf/unix/UnixFileDescriptor.h>
 
 /**
@@ -58,6 +59,12 @@ struct _WPEBufferPrivate {
         gpointer data;
         GDestroyNotify destroyFunction;
     } userData;
+
+    // The frame's layer table (wpe_buffer_set_layers()), with the parts and
+    // input rects its entries point into.
+    Vector<WPEBufferLayer> layers;
+    Vector<WPEBufferLayerPart> layerParts;
+    Vector<WPERectangle> layerInput;
 };
 
 WEBKIT_DEFINE_ABSTRACT_TYPE(WPEBuffer, wpe_buffer, G_TYPE_OBJECT)
@@ -399,4 +406,65 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
     g_return_val_if_fail(WPE_IS_BUFFER(buffer), -1);
 
     return buffer->priv->releaseFence.release();
+}
+
+/**
+ * wpe_buffer_set_layers:
+ * @buffer: a #WPEBuffer
+ * @layers: (array length=n_layers) (nullable): the layers, in paint order
+ * @n_layers: the number of @layers
+ *
+ * Set the layers of the frame @buffer holds: what the page painted apart
+ * into it, and where it left room for the embedder's content, with the
+ * properties the embedder composites them with (see #WPEBufferLayer). The
+ * layers are copied; setting them replaces the previous ones, so a buffer
+ * never carries an older frame's.
+ */
+void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount)
+{
+    g_return_if_fail(WPE_IS_BUFFER(buffer));
+    g_return_if_fail(layers || !layersCount);
+
+    auto* priv = buffer->priv;
+    priv->layers.clear();
+    priv->layerParts.clear();
+    priv->layerInput.clear();
+    if (!layersCount)
+        return;
+    auto source = unsafeMakeSpan(layers, layersCount);
+    for (const auto& layer : source) {
+        if (layer.n_parts)
+            priv->layerParts.append(unsafeMakeSpan(layer.parts, layer.n_parts));
+        if (layer.n_input)
+            priv->layerInput.append(unsafeMakeSpan(layer.input, layer.n_input));
+    }
+    size_t parts = 0;
+    size_t input = 0;
+    for (const auto& layer : source) {
+        auto copy = layer;
+        copy.parts = layer.n_parts ? priv->layerParts.span().subspan(parts).data() : nullptr;
+        copy.input = layer.n_input ? priv->layerInput.span().subspan(input).data() : nullptr;
+        parts += layer.n_parts;
+        input += layer.n_input;
+        priv->layers.append(copy);
+    }
+}
+
+/**
+ * wpe_buffer_get_layers:
+ * @buffer: a #WPEBuffer
+ * @n_layers: (out): return location for the number of layers
+ *
+ * Get the layers of the frame @buffer holds, set with wpe_buffer_set_layers().
+ *
+ * Returns: (array length=n_layers) (transfer none) (nullable): the layers,
+ *    owned by @buffer, valid until they are set again or it is destroyed
+ */
+const WPEBufferLayer* wpe_buffer_get_layers(WPEBuffer* buffer, guint* layersCount)
+{
+    g_return_val_if_fail(WPE_IS_BUFFER(buffer), nullptr);
+    g_return_val_if_fail(layersCount, nullptr);
+
+    *layersCount = buffer->priv->layers.size();
+    return buffer->priv->layers.isEmpty() ? nullptr : buffer->priv->layers.span().data();
 }
