@@ -47,6 +47,7 @@ set(WPEPlatform_SOURCES
 
 set(WPEPlatform_INSTALLED_HEADERS
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBuffer.h
+    ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferLayer.h
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferAndroid.h
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferDMABuf.h
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferFormats.h

@@ -28,6 +28,7 @@
 #define __WPE_PLATFORM_H_INSIDE__
 
 #include <wpe/WPEBuffer.h>
+#include <wpe/WPEBufferLayer.h>
 #include <wpe/WPEBufferDMABuf.h>
 #include <wpe/WPEBufferFormats.h>
 #include <wpe/WPEBufferSHM.h>

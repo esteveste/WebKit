@@ -32,6 +32,7 @@
 
 #include <glib-object.h>
 #include <wpe/WPEDefines.h>
+#include <wpe/WPEBufferLayer.h>
 #include <wpe/WPEDisplay.h>
 
 G_BEGIN_DECLS
@@ -85,6 +86,11 @@ WPE_API void        wpe_buffer_set_release_fence    (WPEBuffer     *buffer,
                                                      int            fd);
 WPE_API int         wpe_buffer_get_release_fence    (WPEBuffer     *buffer);
 WPE_API int         wpe_buffer_take_release_fence   (WPEBuffer     *buffer);
+WPE_API void        wpe_buffer_set_layers           (WPEBuffer            *buffer,
+                                                     const WPEBufferLayer *layers,
+                                                     guint                 n_layers);
+WPE_API const WPEBufferLayer *wpe_buffer_get_layers (WPEBuffer     *buffer,
+                                                     guint         *n_layers);
 
 G_END_DECLS
 
