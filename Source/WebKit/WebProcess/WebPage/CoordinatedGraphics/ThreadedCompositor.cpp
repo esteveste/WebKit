@@ -48,6 +48,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkFont.h>
 #include <skia/core/SkFontMgr.h>
 #include <skia/core/SkPaint.h>
+#include <skia/core/SkPathBuilder.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/SetForScope.h>
 #include <wtf/SystemTracing.h>
@@ -91,6 +92,10 @@ ThreadedCompositor::ThreadedCompositor(WebPage& webPage, LayerTreeHost& layerTre
     });
 
     initializeFPSCounter();
+    if (m_useSkia) {
+        if (const auto* exportLayers = getenv("WEBKIT_EXPORT_LAYERS"))
+            m_exportLayers = parseInteger<unsigned>(StringView::fromLatin1(exportLayers)).value_or(0);
+    }
 #if ENABLE(DAMAGE_TRACKING)
     if (m_useSkia) {
         // The margin TextureMapperDamageVisualizer takes means nothing here, since the overlay fills the
@@ -454,6 +459,7 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
 
     auto& rootLayer = m_sceneState->rootLayer().ensureSkiaTarget();
     rootLayer.setTransform(matrix);
+    rootLayer.setExportsEnabled(m_exportLayers);
 
     // paint() collects this frame's damage into frameDamage, and limits the draw to what this target must
     // redraw: priorTargetDamage - what changed since the target was last current, read before this frame
@@ -464,8 +470,10 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
 
 #if ENABLE(DAMAGE_TRACKING)
     // Also collect for the accumulated-damage overlay, so it works with the compositing feature off.
+    // Bruma (webkit-layers E1): as tall as the buffer, export area included.
+    const IntSize damageSize = m_exportHeight ? IntSize(size.width(), size.height() + m_exportHeight) : size;
     if (m_damage.flags || m_damage.showAccumulatedDamageOverlay)
-        frameDamage = Damage(size, m_damage.flags && m_damage.flags->contains(DamagePropagationFlags::Unified) ? Damage::Mode::BoundingBox : Damage::Mode::Rectangles);
+        frameDamage = Damage(damageSize, m_damage.flags && m_damage.flags->contains(DamagePropagationFlags::Unified) ? Damage::Mode::BoundingBox : Damage::Mode::Rectangles);
 
     // No layer damages the counter's box, so seed it here, before paint() collects.
     if (frameDamage && m_fpsCounter.drawsFPS)
@@ -477,8 +485,19 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
 #endif
 
     canvas->save();
+    // Bruma (webkit-layers E1): the page draws above its export area, never into it.
+    if (m_exportHeight)
+        canvas->clipRect(SkRect::MakeWH(size.width(), size.height()));
     const bool hasRunningAnimations = rootLayer.paint(*canvas, frameDamage, priorTargetDamage, clearColor);
     canvas->restore();
+
+
+    // Bruma (webkit-layers E1): the page's damage, for the platform's beside the exports'.
+    // With holes only (windows with no frame), there is a table but no area.
+    const bool hasExportTable = m_exportHeight || !m_exportPlan.isEmpty();
+    std::optional<Damage> pageDamage;
+    if (hasExportTable)
+        pageDamage = frameDamage;
 
 #if ENABLE(DAMAGE_TRACKING)
     // Record into every target, so each one repaints this frame's damage the next time it is used.
@@ -501,6 +520,9 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
         m_surface->setFrameDamageForPlatformOnly(Damage(size, Damage::Mode::Full));
 #endif
 
+    if (hasExportTable)
+        paintExportedLayers(*canvas, size, pageDamage);
+
     if (m_fpsCounter.drawsFPS)
         drawFPSCounter(*canvas);
 
@@ -511,6 +533,331 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
         requestComposition(CompositionReason::Animation);
 
     return TargetContents::Valid;
+}
+
+// Bruma (webkit-layers E1): where each exported layer goes, before the frame's
+// buffer is chosen, so the buffer is as tall as the page plus the export area
+// below it (rounded to 64 px; kept while within 256 px of what is needed, so
+// a frame that changes size does not resize the buffer each time). Each part
+// of an export (its bounds, or with a hole the bands around it, E1-H) gets a
+// slot; a part taller than wide is stored turned a quarter clockwise, so
+// every slot is wide and short. The page is painted next at the same
+// animation time, so the parts are what it paints.
+//
+// Slots are stable: a part keeps its slot while it fits there, so one frame
+// changing leaves every other slot (and its pixels) alone. A part that no
+// longer fits gets a new slot below the others, with room to grow (a frame
+// being resized keeps its slot for many steps); the area is packed afresh,
+// tallest first and with that room, only when that would make it much
+// taller than a fresh pack. With nothing to keep, it is packed tight.
+namespace {
+struct ExportPartToPlace {
+    size_t exportIndex;
+    unsigned partIndex;
+    IntRect rect;
+    bool turned;
+    IntSize stored;
+    // What changed in it since the last paint, in the page (unset: unknown).
+    std::optional<Vector<IntRect>> damage;
+};
+}
+
+static constexpr int s_exportGutter = 2; // no sampling across slots
+static constexpr int s_exportHeadroom = 128; // a new slot's room to grow, in stored width
+// Versions a part remembers what changed for (#64): more than a swapchain has
+// targets; a target holding an older one repaints the part whole.
+static constexpr size_t s_exportUpdatesKept = 8;
+
+// Shelves from y, tallest parts first, each slot `stored` plus `headroom` wide
+// (within `width`). The capacities are returned in `slots`, the bottom returned.
+static int packExportShelves(Vector<std::pair<const ExportPartToPlace*, IntRect>>& slots, Vector<const ExportPartToPlace*>&& parts, int width, int y, int headroom)
+{
+    std::stable_sort(parts.begin(), parts.end(), [](auto* a, auto* b) {
+        return a->stored.height() > b->stored.height();
+    });
+    int x = 0;
+    int shelf = 0;
+    for (auto* part : parts) {
+        int w = std::min(part->stored.width() + headroom, width);
+        // planExportedLayers() splits a part longer than the page is wide.
+        RELEASE_ASSERT(part->stored.width() <= width);
+        if (x + w > width) {
+            x = 0;
+            y += shelf + s_exportGutter;
+            shelf = 0;
+        }
+        slots.append({ part, IntRect(x, y, w, part->stored.height()) });
+        x += w + s_exportGutter;
+        shelf = std::max(shelf, part->stored.height());
+    }
+    return y + shelf;
+}
+
+void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, const IntSize& size)
+{
+    m_exportPlan.clear();
+
+    auto& rootLayer = m_sceneState->rootLayer().ensureSkiaTarget();
+    rootLayer.setTransform(matrix);
+    Vector<SkiaCompositingLayer::Exported> exported;
+    rootLayer.collectExportedLayers(exported, matrix.m11());
+
+    Vector<ExportPartToPlace> toPlace;
+    for (size_t i = 0; i < exported.size(); ++i) {
+        auto& layer = exported[i];
+        ExportedLayer entry;
+        entry.id = layer.id;
+        entry.isHole = layer.kind == SkiaCompositingLayer::Exported::Kind::Hole;
+        entry.transform = layer.transform;
+        entry.opacity = layer.opacity;
+        entry.clip = layer.clip;
+        entry.roundedClip = layer.roundedClip;
+        entry.unrepresented = layer.unrepresented.toRaw();
+        entry.rect = layer.rect;
+        entry.input = WTF::move(layer.input);
+        m_exportPlan.append({ layer.layer, layer.toPixels, WTF::move(entry), { } });
+        // A part longer than the page is wide (stored turned or not) is
+        // split along its length, so every slot fits a shelf (#65).
+        Vector<IntRect, 4> parts;
+        for (const auto& part : layer.parts) {
+            bool turned = part.height() > part.width();
+            int length = turned ? part.height() : part.width();
+            for (int at = 0; at < length; at += size.width()) {
+                int piece = std::min(size.width(), length - at);
+                parts.append(turned ? IntRect(part.x(), part.y() + at, part.width(), piece) : IntRect(part.x() + at, part.y(), piece, part.height()));
+            }
+        }
+        unsigned index = 0;
+        for (const auto& part : parts) {
+            bool turned = part.height() > part.width();
+            std::optional<Vector<IntRect>> damage;
+            if (layer.damage) {
+                Vector<IntRect> rects;
+                for (const auto& rect : *layer.damage) {
+                    if (auto inPart = intersection(rect, part); !inPart.isEmpty())
+                        rects.append(inPart);
+                }
+                damage = WTF::move(rects);
+            }
+            toPlace.append({ i, index++, part, turned, turned ? part.size().transposedSize() : part.size(), WTF::move(damage) });
+        }
+    }
+
+    // The slot each part had, if it still fits there.
+    auto previous = [&](const ExportPartToPlace& part) -> const ExportSlot* {
+        auto* layer = m_exportPlan[part.exportIndex].layer.get();
+        for (const auto& slot : m_exportSlots) {
+            if (slot.layer == layer && slot.exportID == layer->exportID() && slot.partIndex == part.partIndex && slot.turned == part.turned
+                && slot.capacity.width() >= part.stored.width() && slot.capacity.height() == part.stored.height())
+                return &slot;
+        }
+        return nullptr;
+    };
+
+    Vector<std::pair<const ExportPartToPlace*, IntRect>> placed;
+    Vector<const ExportPartToPlace*> unplaced;
+    int bottom = size.height();
+    for (const auto& part : toPlace) {
+        if (auto* slot = previous(part)) {
+            placed.append({ &part, slot->capacity });
+            bottom = std::max(bottom, slot->capacity.maxY());
+        } else
+            unplaced.append(&part);
+    }
+    if (!unplaced.isEmpty() && placed.isEmpty()) {
+        // Nothing to keep: packed tight (room to grow is for a part that outgrew its slot).
+        packExportShelves(placed, WTF::move(unplaced), size.width(), size.height(), 0);
+    } else if (!unplaced.isEmpty()) {
+        Vector<const ExportPartToPlace*> all;
+        for (const auto& part : toPlace)
+            all.append(&part);
+        Vector<std::pair<const ExportPartToPlace*, IntRect>> fresh;
+        int freshBottom = packExportShelves(fresh, WTF::move(all), size.width(), size.height(), 0);
+        int start = bottom > size.height() ? bottom + s_exportGutter : bottom;
+        Vector<std::pair<const ExportPartToPlace*, IntRect>> added;
+        int addedBottom = packExportShelves(added, WTF::move(unplaced), size.width(), start, s_exportHeadroom);
+        if (addedBottom - size.height() > (freshBottom - size.height()) * 3 / 2 + 64) {
+            // Packed afresh, every part with room to grow.
+            placed.clear();
+            Vector<const ExportPartToPlace*> again;
+            for (const auto& part : toPlace)
+                again.append(&part);
+            packExportShelves(placed, WTF::move(again), size.width(), size.height(), s_exportHeadroom);
+        } else
+            placed.appendVector(added);
+    }
+
+    // Each part's contents version: the one it had while nothing in it
+    // changed and it kept its slot and its place; a new one when something
+    // did, remembered with what changed (#64), so a target holding an older
+    // version repaints only that; a new one painted whole otherwise.
+    struct Contents {
+        uint64_t version;
+        ExportUpdates updates;
+        std::optional<Vector<IntRect>> changed; // since the last frame (unset: all of it)
+    };
+    auto version = [&](const ExportPartToPlace& part, const IntRect& slot) -> Contents {
+        auto* layer = m_exportPlan[part.exportIndex].layer.get();
+        const ExportSlot* before = nullptr;
+        for (const auto& kept : m_exportSlots) {
+            if (kept.layer == layer && kept.exportID == layer->exportID() && kept.partIndex == part.partIndex
+                && kept.slot == slot && kept.rect == part.rect && kept.turned == part.turned) {
+                before = &kept;
+                break;
+            }
+        }
+        if (before && part.damage) {
+            if (part.damage->isEmpty())
+                return { before->version, before->updates, Vector<IntRect> { } };
+            auto updates = before->updates;
+            auto version = ++m_exportVersions;
+            updates.since.append({ version, *part.damage });
+            if (updates.since.size() > s_exportUpdatesKept) {
+                updates.base = updates.since.first().first;
+                updates.since.removeAt(0);
+            }
+            return { version, WTF::move(updates), *part.damage };
+        }
+        auto version = ++m_exportVersions;
+        return { version, ExportUpdates { version, { } }, std::nullopt };
+    };
+    Vector<ExportSlot> slots;
+    int needed = 0;
+    for (const auto& [part, capacity] : placed) {
+        auto& planned = m_exportPlan[part->exportIndex];
+        IntRect slot(capacity.location(), part->stored);
+        auto contents = version(*part, slot);
+        planned.parts.append({ slot, part->rect, part->turned, contents.version, contents.updates, WTF::move(contents.changed) });
+        slots.append({ planned.layer.get(), planned.layer->exportID(), part->partIndex, part->turned, capacity, slot, part->rect, contents.version, WTF::move(contents.updates) });
+        needed = std::max(needed, capacity.maxY() - size.height());
+    }
+    m_exportSlots = WTF::move(slots);
+
+    if (!needed)
+        m_exportHeight = 0;
+    else if (needed > m_exportHeight || needed + 256 < m_exportHeight)
+        m_exportHeight = (needed + 63) / 64 * 64;
+}
+
+// Each planned part painted alone into its slot: the export's subtree, clipped
+// to the part, moved from its place in the page to the slot. Only into a
+// target that does not hold that version of it yet: each target remembers
+// the versions it was given, and repaints what changed since the version it
+// holds (#64). The platform is told what changed since the last frame: the
+// page's damage and the parts' (its copy holds the last frame).
+void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& size, const std::optional<Damage>& pageDamage)
+{
+    // 0 (no target) is not a key a HashMap of integers takes.
+    const auto targetID = m_surface->currentTargetID();
+    auto* held = targetID ? &m_exportSlotsHeld.ensure(targetID, [] {
+        return Vector<std::pair<IntRect, uint64_t>> { };
+    }).iterator->value : nullptr;
+    // The version of the part in `slot` this target holds, if any.
+    auto heldAt = [&](const IntRect& slot) -> std::optional<uint64_t> {
+        if (held) {
+            for (const auto& [heldSlot, version] : *held) {
+                if (heldSlot == slot)
+                    return version;
+            }
+        }
+        return std::nullopt;
+    };
+
+    // From the page to a part's slot: moved, or for a turned part the page's
+    // (x, y) in it to the slot's (height - y, x).
+    auto toSlot = [](const IntRect& slot, const IntRect& rect, bool turned) {
+        if (!turned)
+            return SkMatrix::Translate(slot.x() - rect.x(), slot.y() - rect.y());
+        auto matrix = SkMatrix::Translate(slot.x() + rect.height(), slot.y());
+        matrix.preRotate(90);
+        matrix.preTranslate(-rect.x(), -rect.y());
+        return matrix;
+    };
+    auto inSlot = [](const SkMatrix& matrix, const IntRect& r, const IntRect& slot) {
+        return intersection(enclosingIntRect(FloatRect(matrix.mapRect(SkRect::MakeXYWH(r.x(), r.y(), r.width(), r.height())))), slot);
+    };
+
+    AcceleratedSurface::ExportedLayers table;
+    // What changed since the last frame, for the platform (#64): its copy
+    // holds the last frame, so what a target repaints to catch up is not it.
+    Vector<IntRect> changedInBuffer;
+    Vector<std::pair<IntRect, uint64_t>> nowHeld;
+    for (auto& planned : m_exportPlan) {
+        for (const auto& part : planned.parts) {
+            const auto& slot = part.slot;
+            const auto& rect = part.rect;
+            const auto matrix = toSlot(slot, rect, part.turned);
+            if (!part.changed)
+                changedInBuffer.append(slot);
+            else {
+                for (const auto& r : *part.changed) {
+                    if (auto changed = inSlot(matrix, r, slot); !changed.isEmpty())
+                        changedInBuffer.append(changed);
+                }
+            }
+            auto heldVersion = heldAt(slot);
+            if (heldVersion != part.version) {
+                // What changed since the version this target holds, in its
+                // pixels (#64); unset: the whole slot.
+                std::optional<Vector<IntRect>> region;
+                const auto& updates = part.updates;
+                if (heldVersion && (*heldVersion == updates.base || updates.since.containsIf([&](const auto& update) { return update.first == *heldVersion; }))) {
+                    Vector<IntRect> rects;
+                    for (const auto& [version, changed] : updates.since) {
+                        if (version > *heldVersion)
+                            rects.appendVector(changed);
+                    }
+                    region = WTF::move(rects);
+                }
+                canvas.save();
+                canvas.clipRect(SkRect::MakeXYWH(slot.x(), slot.y(), slot.width(), slot.height()));
+                canvas.concat(matrix);
+                if (region) {
+                    SkPathBuilder changed;
+                    for (const auto& r : *region)
+                        changed.addRect(SkRect::MakeXYWH(r.x(), r.y(), r.width(), r.height()));
+                    canvas.clipPath(changed.detach());
+                }
+                canvas.clear(SK_ColorTRANSPARENT);
+                planned.layer->paintExported(canvas, planned.toPixels);
+                canvas.restore();
+            }
+            nowHeld.append({ slot, part.version });
+            planned.entry.parts.append({ slot, rect, part.turned ? 1u : 0u });
+        }
+        table.append(WTF::move(planned.entry));
+    }
+    if (held)
+        *held = WTF::move(nowHeld);
+    // A swapchain keeps a few targets; ones it dropped are forgotten.
+    if (m_exportSlotsHeld.size() > 8) {
+        m_exportSlotsHeld.removeIf([&](auto& entry) {
+            return entry.key != targetID;
+        });
+    }
+    m_exportPlan.clear();
+    m_surface->setExportedLayers(WTF::move(table));
+
+#if ENABLE(DAMAGE_TRACKING)
+    // What the platform copies: the page's damage and the slots painted. A
+    // target that is new holds nothing, so all of it.
+    const IntSize bufferSize(size.width(), size.height() + m_exportHeight);
+    if (!pageDamage) {
+        m_surface->setFrameDamageForPlatformOnly(Damage(bufferSize, Damage::Mode::Full));
+        return;
+    }
+    // The page's damage (one box when WPE unifies it) and each part's change
+    // as rectangles of their own: a title's text, not its frame (#64).
+    Damage platformDamage(bufferSize, Damage::Mode::Rectangles);
+    for (const auto& rect : *pageDamage)
+        platformDamage.add(rect);
+    for (const auto& rect : changedInBuffer)
+        platformDamage.add(rect);
+    m_surface->setFrameDamageForPlatformOnly(WTF::move(platformDamage));
+#else
+    UNUSED_PARAM(size);
+    UNUSED_PARAM(pageDamage);
+#endif
 }
 
 #if HAVE(OS_SIGNPOST) || USE(SYSPROF_CAPTURE)
@@ -581,16 +928,27 @@ void ThreadedCompositor::renderLayerTree()
     TransformationMatrix viewportTransform;
     viewportTransform.scale(deviceScaleFactor);
 
-    m_surface->willRenderFrame(viewportSize);
+    // Bruma (webkit-layers E1): with exports, the layer state is committed
+    // first, so the exports can be planned and the buffer sized for them.
+    if (m_exportLayers) {
+        WTFBeginSignpost(this, FlushCompositingState);
+        flushCompositingState(reasons);
+        WTFEndSignpost(this, FlushCompositingState);
+        planExportedLayers(viewportTransform, viewportSize);
+    }
+
+    m_surface->willRenderFrame(m_exportHeight ? IntSize(viewportSize.width(), viewportSize.height() + m_exportHeight) : viewportSize);
 
     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
         if (m_layerTreeHost)
             m_layerTreeHost->willRenderFrame();
     });
 
-    WTFBeginSignpost(this, FlushCompositingState);
-    flushCompositingState(reasons);
-    WTFEndSignpost(this, FlushCompositingState);
+    if (!m_exportLayers) {
+        WTFBeginSignpost(this, FlushCompositingState);
+        flushCompositingState(reasons);
+        WTFEndSignpost(this, FlushCompositingState);
+    }
 
     WTFBeginSignpost(this, PaintToGLContext);
     const auto targetContents = paintToCurrentGLContext(viewportTransform, viewportSize, reasons);
