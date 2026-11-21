@@ -1,0 +1,41 @@
+# Copyright (C) 2026 Bruma contributors
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1.  Redistributions of source code must retain the above copyright
+#     notice, this list of conditions and the following disclaimer.
+# 2.  Redistributions in binary form must reproduce the above copyright
+#     notice, this list of conditions and the following disclaimer in the
+#     documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS'' AND ANY EXPRESS OR
+# IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+# OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+# IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+# INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+# NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+# THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+# THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+header: "ExportedLayer.h"
+[CustomHeader] struct WebKit::ExportedLayerPart {
+    WebCore::IntRect slot;
+    WebCore::IntRect rect;
+    uint32_t turns;
+}
+
+[CustomHeader] struct WebKit::ExportedLayer {
+    uint64_t id;
+    bool isHole;
+    WebCore::TransformationMatrix transform;
+    float opacity;
+    std::optional<WebCore::FloatRect> clip;
+    std::optional<WebCore::FloatRoundedRect> roundedClip;
+    uint8_t unrepresented;
+    WebCore::FloatRect rect;
+    Vector<WebKit::ExportedLayerPart> parts;
+    Vector<WebCore::IntRect> input;
+}

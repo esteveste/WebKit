@@ -220,9 +220,9 @@ void AcceleratedSurface::RenderTargetShareableBuffer::initializeColorBuffer(EGLI
         createSkiaSurfaceForFramebuffer(m_fbo);
 }
 
-void AcceleratedSurface::RenderTargetShareableBuffer::sendFrame(Vector<WebCore::IntRect, 1>&& damageRects)
+void AcceleratedSurface::RenderTargetShareableBuffer::sendFrame(Vector<WebCore::IntRect, 1>&& damageRects, ExportedLayers&& exported)
 {
-    WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::Frame(m_id, WTF::move(damageRects), WTF::move(m_renderingFenceFD)), m_surface->surfaceID());
+    WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::Frame(m_id, WTF::move(damageRects), WTF::move(m_renderingFenceFD), WTF::move(exported)), m_surface->surfaceID());
 }
 
 void AcceleratedSurface::RenderTargetShareableBuffer::willRenderFrame()
@@ -1061,6 +1061,15 @@ uint64_t AcceleratedSurface::window()
 
 bool AcceleratedSurface::isOpaque() const
 {
+    // Bruma (webkit-layers E1): exported layers are painted below the page in
+    // its own buffer, around them nothing, so the buffer needs alpha even for
+    // an opaque page (ARGB and XRGB are the same size).
+    static const bool exportsLayers = [] {
+        const char* value = getenv("WEBKIT_EXPORT_LAYERS");
+        return value && *value && *value != '0';
+    }();
+    if (exportsLayers)
+        return false;
     ASSERT(RunLoop::isMain());
     Locker locker { m_backgroundColorLock };
     return !m_backgroundColor || m_backgroundColor->isOpaque();
@@ -1162,7 +1171,7 @@ void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
 #endif
 
     m_target->didRenderFrame();
-    m_pendingFrameNotifyTargets.insert(0, { m_target, WTF::move(damageRects) });
+    m_pendingFrameNotifyTargets.insert(0, { m_target, WTF::move(damageRects), std::exchange(m_exportedLayers, { }) });
     m_target = nullptr;
 }
 
@@ -1171,8 +1180,8 @@ void AcceleratedSurface::sendFrame()
     if (m_pendingFrameNotifyTargets.isEmpty())
         return;
 
-    auto [target, damageRects] = m_pendingFrameNotifyTargets.takeLast();
-    target->sendFrame(WTF::move(damageRects));
+    auto [target, damageRects, exported] = m_pendingFrameNotifyTargets.takeLast();
+    target->sendFrame(WTF::move(damageRects), WTF::move(exported));
 }
 
 #if ENABLE(DAMAGE_TRACKING)

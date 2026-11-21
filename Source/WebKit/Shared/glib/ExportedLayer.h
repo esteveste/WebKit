@@ -1,0 +1,58 @@
+/*
+ * Copyright (C) 2026 Bruma contributors
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+#pragma once
+
+#include <WebCore/FloatRect.h>
+#include <WebCore/FloatRoundedRect.h>
+#include <WebCore/IntRect.h>
+#include <WebCore/TransformationMatrix.h>
+#include <wtf/Vector.h>
+
+namespace WebKit {
+
+// Bruma (webkit-layers step 2): an entry of a frame's layer table, sent with
+// the frame (webkit-layers.md §4, "The layer table"). Each entry has its own
+// pixel space (its layer's local space times the device scale); every rect of
+// it is in that space unless said otherwise.
+struct ExportedLayerPart {
+    WebCore::IntRect slot; // where its pixels are, in the frame's buffer
+    WebCore::IntRect rect; // what of the layer they are, in its pixels
+    uint32_t turns { 0 }; // quarter turns clockwise the slot holds it at (0 or 1)
+};
+
+struct ExportedLayer {
+    uint64_t id { 0 };
+    bool isHole { false }; // a place for the embedder's content; else contents painted apart
+    WebCore::TransformationMatrix transform; // its pixels to the page's device pixels
+    float opacity { 1 }; // its own and its ancestors', multiplied
+    std::optional<WebCore::FloatRect> clip; // in the page's device pixels
+    std::optional<WebCore::FloatRoundedRect> roundedClip; // in its pixels
+    uint8_t unrepresented { 0 }; // what applies to it the table cannot say
+    WebCore::FloatRect rect; // contents: its element's border box; hole: where the content goes
+    Vector<ExportedLayerPart> parts; // contents: its pixels in the buffer
+    Vector<WebCore::IntRect> input; // contents: where it takes the pointer
+};
+
+} // namespace WebKit

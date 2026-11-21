@@ -27,6 +27,7 @@
 
 #if USE(COORDINATED_GRAPHICS)
 
+#include "ExportedLayer.h"
 #include "MessageReceiver.h"
 #include "RendererBufferIdentifier.h"
 #include <WebCore/Color.h>
@@ -132,6 +133,14 @@ public:
 
     void didRenderFrame(TargetContents = TargetContents::Valid);
     void sendFrame();
+
+    // Bruma (webkit-layers step 2): this frame's layer table (what was
+    // painted apart below the page, and the holes), in paint order.
+    using ExportedLayers = Vector<ExportedLayer>;
+    void setExportedLayers(ExportedLayers&& exported) { m_exportedLayers = WTF::move(exported); }
+    // The target this frame renders into (0: none), so a caller can tell
+    // what each one already holds.
+    uint64_t currentTargetID() const { return m_target ? m_target->id().toRawValue() : 0; }
     void clear(const OptionSet<WebCore::CompositionReason>&);
 
     std::optional<SkColor> skiaClearColor(const OptionSet<WebCore::CompositionReason>&);
@@ -193,7 +202,7 @@ private:
 
         virtual void willRenderFrame() { }
         virtual void didRenderFrame() { }
-        virtual void sendFrame(Vector<WebCore::IntRect, 1>&&) { };
+        virtual void sendFrame(Vector<WebCore::IntRect, 1>&&, ExportedLayers&&) { };
 
         virtual void sync(bool) { }
         virtual void setReleaseFenceFD(UnixFileDescriptor&&) { }
@@ -241,7 +250,7 @@ private:
         RenderTargetShareableBuffer(AcceleratedSurface&, const WebCore::IntSize&);
 
         void willRenderFrame() override;
-        void sendFrame(Vector<WebCore::IntRect, 1>&&) override;
+        void sendFrame(Vector<WebCore::IntRect, 1>&&, ExportedLayers&&) override;
 
         virtual bool supportsExplicitSync() const = 0;
         void sync(bool) override;
@@ -491,7 +500,8 @@ private:
     std::optional<WebCore::Color> m_backgroundColor WTF_GUARDED_BY_LOCK(m_backgroundColorLock);
     SwapChain m_swapChain;
     RenderTarget* m_target { nullptr };
-    Vector<std::pair<RenderTarget*, Vector<WebCore::IntRect, 1>>, 1> m_pendingFrameNotifyTargets;
+    Vector<std::tuple<RenderTarget*, Vector<WebCore::IntRect, 1>, ExportedLayers>, 1> m_pendingFrameNotifyTargets;
+    ExportedLayers m_exportedLayers;
     bool m_isVisible { false };
     bool m_useExplicitSync { false };
     std::unique_ptr<RunLoop::Timer> m_releaseUnusedBuffersTimer;

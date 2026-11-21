@@ -26,6 +26,7 @@
 #pragma once
 
 #if USE(COORDINATED_GRAPHICS)
+#include "ExportedLayer.h"
 #include <WebCore/CoordinatedCompositionReason.h>
 #include <WebCore/Damage.h>
 #include <WebCore/DisplayUpdate.h>
@@ -53,6 +54,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 class SkCanvas;
 
 namespace WebCore {
+class SkiaCompositingLayer;
 class TextureMapper;
 class TransformationMatrix;
 }
@@ -128,6 +130,9 @@ private:
     TargetContents paintToCurrentGLContext(const WebCore::TransformationMatrix&, const WebCore::IntSize&, const OptionSet<WebCore::CompositionReason>&);
     void paintToTextureMapper(const WebCore::TransformationMatrix&, const WebCore::IntSize&, const OptionSet<WebCore::CompositionReason>&);
     TargetContents paintToSkiaCanvas(const WebCore::TransformationMatrix&, const WebCore::IntSize&, const OptionSet<WebCore::CompositionReason>&);
+    // Bruma (webkit-layers E1): exported layers, planned before the buffer is chosen.
+    void planExportedLayers(const WebCore::TransformationMatrix&, const WebCore::IntSize&);
+    void paintExportedLayers(SkCanvas&, const WebCore::IntSize&, const std::optional<WebCore::Damage>& pageDamage);
     void frameComplete();
 
     void didCompositeRunLoopObserverFired();
@@ -150,6 +155,58 @@ private:
     const Ref<WorkQueue> m_workQueue;
     CheckedPtr<LayerTreeHost> m_layerTreeHost;
     bool m_useSkia { false };
+    // Bruma (webkit-layers E1): WEBKIT_EXPORT_LAYERS=1 paints the page's
+    // exported layers (data-wpe-export) apart, in an area below the page in
+    // its own buffer, as tall as they need (none: the buffer is the page's).
+    bool m_exportLayers { false };
+    int m_exportHeight { 0 };
+    // Bruma (webkit-layers E1, #64): how a part's contents got to their
+    // version: painted whole at `base`, then each later version and what it
+    // changed (device pixels, in the page). A target holding one of these
+    // versions repaints what changed since; any other, the whole slot.
+    struct ExportUpdates {
+        uint64_t base { 0 };
+        Vector<std::pair<uint64_t, Vector<WebCore::IntRect>>> since;
+    };
+    struct PlannedExport {
+        RefPtr<WebCore::SkiaCompositingLayer> layer;
+        // From the page to its pixels, for painting it there.
+        WebCore::TransformationMatrix toPixels;
+        // Its table entry; for contents, the parts are added when painted.
+        ExportedLayer entry;
+        // Each part's slot in the buffer and rect in its pixels (E1-H: the
+        // bands around a hole; a part wider than the page split), and
+        // whether the slot holds it turned a quarter clockwise.
+        struct Part {
+            WebCore::IntRect slot;
+            WebCore::IntRect rect;
+            bool turned { false };
+            uint64_t version { 0 }; // its contents, new when they change
+            ExportUpdates updates;
+            // What changed in it since the last frame, in its pixels, for
+            // the platform (#64): empty when nothing, unset when all of it.
+            std::optional<Vector<WebCore::IntRect>> changed;
+        };
+        Vector<Part, 4> parts;
+    };
+    Vector<PlannedExport> m_exportPlan;
+    // Each part's slot: its room (capacity), the slot it was given in it, its
+    // rect in the page and its contents version, as last planned.
+    struct ExportSlot {
+        const WebCore::SkiaCompositingLayer* layer { nullptr };
+        uint64_t exportID { 0 };
+        unsigned partIndex { 0 };
+        bool turned { false };
+        WebCore::IntRect capacity;
+        WebCore::IntRect slot;
+        WebCore::IntRect rect;
+        uint64_t version { 0 };
+        ExportUpdates updates;
+    };
+    Vector<ExportSlot> m_exportSlots;
+    uint64_t m_exportVersions { 0 };
+    // What each swapchain target holds: the slots and versions it was painted with.
+    HashMap<uint64_t, Vector<std::pair<WebCore::IntRect, uint64_t>>> m_exportSlotsHeld;
     RefPtr<AcceleratedSurface> m_surface;
     RefPtr<CoordinatedSceneState> m_sceneState;
     std::unique_ptr<WebCore::GLContext> m_context;

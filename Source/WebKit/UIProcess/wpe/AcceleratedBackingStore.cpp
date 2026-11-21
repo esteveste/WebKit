@@ -68,6 +68,11 @@ AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage, WPEView*
     })
     , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
 {
+    // Bruma (webkit-layers X3): this view's frames carry exported layers
+    // (WEBKIT_EXPORT_LAYERS), so the embedder can tell a WebKit that
+    // exports from one that does not before any is marked.
+    if (const char* exportLayers = getenv("WEBKIT_EXPORT_LAYERS"); exportLayers && *exportLayers && *exportLayers != '0')
+        g_object_set_data(G_OBJECT(m_wpeView.get()), "wpe-exports-layers", GINT_TO_POINTER(1));
     g_signal_connect(m_wpeView.get(), "buffer-rendered", G_CALLBACK(+[](WPEView*, WPEBuffer*, gpointer userData) {
         auto& backingStore = *static_cast<AcceleratedBackingStore*>(userData);
         backingStore.bufferRendered();
@@ -191,8 +196,10 @@ void AcceleratedBackingStore::didDestroyBuffer(RendererBufferIdentifier id)
     notifyBufferConfigurationIfNeeded();
 }
 
-void AcceleratedBackingStore::frame(RendererBufferIdentifier bufferID, Rects&& damageRects, WTF::UnixFileDescriptor&& renderingFenceFD)
+void AcceleratedBackingStore::frame(RendererBufferIdentifier bufferID, Rects&& damageRects, WTF::UnixFileDescriptor&& renderingFenceFD, Vector<ExportedLayer>&& layers)
 {
+    m_pendingLayers = WTF::move(layers);
+
     ASSERT(!m_pendingBuffer);
     auto* buffer = m_buffers.get(bufferID);
     if (!buffer) {
@@ -287,6 +294,57 @@ void AcceleratedBackingStore::renderPendingBuffer()
 
     ASSERT(m_pendingDamageRects.size() <= std::numeric_limits<guint>::max());
     const auto* rects = !m_pendingDamageRects.isEmpty() ? reinterpret_cast<const WPERectangle*>(m_pendingDamageRects.span().data()) : nullptr;
+
+    // Bruma (webkit-layers step 2): the frame's layer table, set every frame,
+    // so a buffer never carries an older frame's.
+    {
+        Vector<WPEBufferLayer> layers;
+        Vector<WPEBufferLayerPart> parts;
+        Vector<WPERectangle> input;
+        for (const auto& layer : m_pendingLayers) {
+            for (const auto& part : layer.parts)
+                parts.append({ { part.slot.x(), part.slot.y(), part.slot.width(), part.slot.height() }, { part.rect.x(), part.rect.y(), part.rect.width(), part.rect.height() }, part.turns });
+            for (const auto& rect : layer.input)
+                input.append({ rect.x(), rect.y(), rect.width(), rect.height() });
+        }
+        size_t partIndex = 0;
+        size_t inputIndex = 0;
+        for (const auto& layer : m_pendingLayers) {
+            WPEBufferLayer entry { };
+            entry.id = layer.id;
+            entry.is_hole = layer.isHole;
+            const auto& m = layer.transform;
+            const double matrix[16] = { m.m11(), m.m12(), m.m13(), m.m14(), m.m21(), m.m22(), m.m23(), m.m24(), m.m31(), m.m32(), m.m33(), m.m34(), m.m41(), m.m42(), m.m43(), m.m44() };
+            std::ranges::copy(matrix, entry.transform);
+            entry.opacity = layer.opacity;
+            if (layer.clip) {
+                entry.has_clip = TRUE;
+                const float clip[4] = { layer.clip->x(), layer.clip->y(), layer.clip->width(), layer.clip->height() };
+                std::ranges::copy(clip, entry.clip);
+            }
+            if (layer.roundedClip) {
+                entry.has_rounded_clip = TRUE;
+                const auto& r = layer.roundedClip->rect();
+                const auto& radii = layer.roundedClip->radii();
+                const float rect[4] = { r.x(), r.y(), r.width(), r.height() };
+                const float corners[8] = { radii.topLeft().width(), radii.topLeft().height(), radii.topRight().width(), radii.topRight().height(), radii.bottomRight().width(), radii.bottomRight().height(), radii.bottomLeft().width(), radii.bottomLeft().height() };
+                std::ranges::copy(rect, entry.rounded_clip);
+                std::ranges::copy(corners, entry.rounded_clip_radii);
+            }
+            entry.unrepresented = layer.unrepresented;
+            const float rect[4] = { layer.rect.x(), layer.rect.y(), layer.rect.width(), layer.rect.height() };
+            std::ranges::copy(rect, entry.rect);
+            entry.n_parts = layer.parts.size();
+            entry.parts = entry.n_parts ? parts.span().subspan(partIndex).data() : nullptr;
+            entry.n_input = layer.input.size();
+            entry.input = entry.n_input ? input.span().subspan(inputIndex).data() : nullptr;
+            partIndex += entry.n_parts;
+            inputIndex += entry.n_input;
+            layers.append(entry);
+        }
+        wpe_buffer_set_layers(m_pendingBuffer.get(), layers.span().data(), layers.size());
+        m_pendingLayers.clear();
+    }
 
     GUniqueOutPtr<GError> error;
     if (!wpe_view_render_buffer(m_wpeView.get(), m_pendingBuffer.get(), rects, m_pendingDamageRects.size(), &error.outPtr())) {
