@@ -845,6 +845,10 @@ void CoordinatedPlatformLayer::setClipPath(const Path& path, WindRule windRule)
     m_clipPath.windRule = windRule;
     m_pendingChanges.add(Change::ClipPath);
     damageWholeLayer();
+    // Bruma (webkit-layers step 2): as every other property, a composition:
+    // a clip path changed alone (a layer that paints nothing, a window's
+    // hole) otherwise waited for the next change of anything else.
+    notifyCompositionRequired();
 }
 
 void CoordinatedPlatformLayer::setDebugBorder(Color&& borderColor, float borderWidth)
