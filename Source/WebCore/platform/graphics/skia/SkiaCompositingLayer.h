@@ -105,6 +105,9 @@ public:
         m_exportHoleContents = contents;
         m_exportHoleClip = clip;
     }
+    // On a clip-path's mask layer: the rect, rounded rect or ellipse its path
+    // was built from, if it was (the table says those as clips, not paths).
+    void setClipShape(const std::optional<FloatRoundedRect>& shape) { m_clipShape = shape; }
     // X3: its element's border box, in layer coordinates: the frame's box.
     void setExportBox(const std::optional<FloatRect>& box) { m_exportBox = box; }
     // X2b: where this layer takes the pointer (its event region), in layer
@@ -121,8 +124,8 @@ public:
         // What applies to it that the table cannot say (the embedder reports
         // it; a check fails on it).
         enum class Unrepresented : uint8_t {
-            Clip = 1 << 0, // a second rounded clip, or one under a transform it does not share
-            Mask = 1 << 1, // a mask or clip-path
+            Clip = 1 << 0, // a clip under a projection it does not share
+            Mask = 1 << 1, // a mask image (mask-image, clip-path: url())
             Filter = 1 << 2, // an ancestor's filter
             Hole = 1 << 3, // a hole its export's parts cannot be cut around
         };
@@ -140,6 +143,9 @@ public:
         // rect in its pixels.
         std::optional<FloatRect> clip;
         std::optional<FloatRoundedRect> roundedClip;
+        // And paths in its pixels, each with its fill type: it is clipped to
+        // their intersection (an empty one clips it all away).
+        Vector<SkPath> clipPaths;
         OptionSet<Unrepresented> unrepresented;
         // Contents: its element's border box (empty: not a box). Hole: where
         // the content goes.
@@ -155,6 +161,10 @@ public:
         // event regions.
         Vector<IntRect, 1> input;
     };
+    // Clips down the walk, each in its layer's space with that space's matrix
+    // to the page.
+    using ExportClips = Vector<std::pair<FloatRoundedRect, TransformationMatrix>>;
+    using ExportClipPaths = Vector<std::pair<SkPath, TransformationMatrix>>;
     // The layer table of this tree, in paint order, computing the tree's
     // transforms first (the next paint() computes them at the same time, so
     // it paints what was planned). `deviceScale`: the page's device scale.
@@ -444,6 +454,7 @@ private:
     FloatRoundedRect m_exportHoleClip;
     bool m_paintingAsExportRoot { false }; // its own opacity is the embedder's
     std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)
+    std::optional<FloatRoundedRect> m_clipShape; // Bruma (webkit-layers step 2)
     Vector<IntRect, 1> m_exportInput;
     bool m_exportsEnabled { false };
     std::optional<MonotonicTime> m_exportPlanTime; // on the root: the time the exports were planned at

@@ -1695,12 +1695,50 @@ static FloatRoundedRect mapAxisAligned(const TransformationMatrix& matrix, const
     return FloatRoundedRect(matrix.mapRect(rect.rect()), radii);
 }
 
+// Whether a plane map has no projection (w the same everywhere), to within
+// rounding: a path maps through it as a path.
+static bool isAffine(const TransformationMatrix& matrix)
+{
+    const double w = matrix.m44();
+    if (std::abs(w) < 1e-9)
+        return false;
+    return std::abs(matrix.m14() / w) < 1e-9 && std::abs(matrix.m24() / w) < 1e-9;
+}
+
+// A clip path that is a rect, a rounded rect or an ellipse, as that rounded
+// rect: the table says those with its two clips (`hint`: the shape WebCore
+// built the path from, which Skia cannot tell from a rounded rect's curves).
+// An empty path (it clips everything away: an inset() as wide as the box) is
+// an empty rect.
+static std::optional<FloatRoundedRect> roundedRectOfPath(const SkPath& path, const std::optional<FloatRoundedRect>& hint)
+{
+    if (path.isInverseFillType())
+        return std::nullopt;
+    if (path.isEmpty())
+        return FloatRoundedRect();
+    if (hint)
+        return hint;
+    SkRect rect;
+    if (path.isRect(&rect))
+        return FloatRoundedRect(FloatRect(rect));
+    if (path.isOval(&rect)) {
+        const FloatSize half(rect.width() / 2, rect.height() / 2);
+        return FloatRoundedRect(FloatRect(rect), CornerRadii(half, half, half, half));
+    }
+    SkRRect rrect;
+    if (path.isRRect(&rrect))
+        return FloatRoundedRect(rrect);
+    return std::nullopt;
+}
+
 // What applies to a layer from its ancestors, down the walk: their opacity,
-// what clips it (each clip in its layer's space, with that space's matrix to
-// the page), whether a mask or a filter applies, and the export it is in.
+// what clips it (each clip, rounded rect or path, in its layer's space, with
+// that space's matrix to the page), whether a mask image or a filter
+// applies, and the export it is in.
 struct SkiaCompositingLayer::ExportAncestry {
     float opacity { 1 };
-    Vector<std::pair<FloatRoundedRect, TransformationMatrix>> clips;
+    ExportClips clips;
+    ExportClipPaths clipPaths;
     bool masked { false };
     bool filtered { false };
     SkiaCompositingLayer* inExport { nullptr };
@@ -1793,14 +1831,27 @@ static std::optional<FloatRoundedRect> intersectRounded(const FloatRoundedRect& 
 // Its pixels to the page (`combined` from its local space, so times the
 // inverse of the device scale), and the clips of `ancestry` resolved for it:
 // a plain clip that stays a rect on screen goes to the page's clip; one that is
-// a rect in its pixels (rounded or not) to its one rounded clip; any other
-// is unrepresented.
-static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, const TransformationMatrix& combined, float deviceScale, const Vector<std::pair<FloatRoundedRect, TransformationMatrix>>& clips)
+// a rect in its pixels (rounded or not) to its one rounded clip; any other,
+// and every clip path, to its clip paths, in its pixels. Only a clip under a
+// projection it does not share is unrepresented.
+static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, const TransformationMatrix& combined, float deviceScale, const SkiaCompositingLayer::ExportClips& clips, const SkiaCompositingLayer::ExportClipPaths& clipPaths)
 {
     using Unrepresented = SkiaCompositingLayer::Exported::Unrepresented;
     entry.transform = onPlane(combined);
     entry.transform.scale(1 / deviceScale);
     entry.toPixels = entry.transform.inverse().value_or(TransformationMatrix().scale(0));
+    auto addPath = [&](const SkPath& path, const TransformationMatrix& toEntry) {
+        if (!isAffine(toEntry)) {
+            entry.unrepresented.add(Unrepresented::Clip);
+            return;
+        }
+        entry.clipPaths.append(path.makeTransform(SkM44(toEntry).asM33()));
+    };
+    for (const auto& [path, clipMatrix] : clipPaths) {
+        auto toEntry = entry.toPixels;
+        toEntry.multiply(onPlane(clipMatrix));
+        addPath(path, toEntry);
+    }
     for (const auto& [rect, clipMatrix] : clips) {
         const auto matrix = onPlane(clipMatrix);
         if (!rect.hasNonZeroRadii() && isAxisAligned(matrix)) {
@@ -1811,7 +1862,8 @@ static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, con
         auto toEntry = entry.toPixels;
         toEntry.multiply(matrix);
         if (!isAxisAligned(toEntry)) {
-            entry.unrepresented.add(Unrepresented::Clip);
+            // Turned or skewed in its pixels: a path.
+            addPath(SkPath::RRect(SkRRect(rect)), toEntry);
             continue;
         }
         auto mapped = mapAxisAligned(toEntry, rect);
@@ -1822,7 +1874,7 @@ static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, con
         if (auto both = intersectRounded(*entry.roundedClip, mapped))
             entry.roundedClip = *both;
         else
-            entry.unrepresented.add(Unrepresented::Clip);
+            entry.clipPaths.append(SkPath::RRect(SkRRect(mapped)));
     }
 }
 
@@ -1832,7 +1884,17 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // What this layer adds for itself and its subtree.
     ExportAncestry own = ancestry;
     own.opacity *= opacity();
-    own.masked |= !!m_mask;
+    // Its clip-path clips it and its subtree: a rect, rounded rect or ellipse
+    // as a clip, any other shape as a path, with the mask layer's matrix. A
+    // mask image (mask-image, clip-path: url()) is a raster the table cannot
+    // say.
+    if (m_mask && m_mask->m_clipPath) {
+        if (auto rect = roundedRectOfPath(*m_mask->m_clipPath, m_mask->m_clipShape))
+            own.clips.append({ *rect, m_mask->m_transforms.combined });
+        else
+            own.clipPaths.append({ *m_mask->m_clipPath, m_mask->m_transforms.combined });
+    } else if (m_mask)
+        own.masked = true;
     own.filtered |= !!filter();
 
     if (m_exportHoleID) {
@@ -1841,10 +1903,11 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         hole.id = m_exportHoleID;
         hole.layer = this;
         hole.opacity = m_visible ? own.opacity : 0;
-        auto clips = ancestry.clips;
+        // Its own clip-path too: the window is the hole's content.
+        auto clips = own.clips;
         if (!m_exportHoleClip.rect().isEmpty())
             clips.append({ m_exportHoleClip, m_transforms.combined });
-        resolveExportedProperties(hole, m_transforms.combined, deviceScale, clips);
+        resolveExportedProperties(hole, m_transforms.combined, deviceScale, clips, own.clipPaths);
         hole.rect = FloatRect(m_exportHoleContents.x() * deviceScale, m_exportHoleContents.y() * deviceScale, m_exportHoleContents.width() * deviceScale, m_exportHoleContents.height() * deviceScale);
         if (own.masked)
             hole.unrepresented.add(Unrepresented::Mask);
@@ -1878,7 +1941,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     entry.id = m_exportID;
     entry.layer = this;
     entry.opacity = m_visible ? own.opacity : 0;
-    resolveExportedProperties(entry, m_transforms.combined, deviceScale, ancestry.clips);
+    resolveExportedProperties(entry, m_transforms.combined, deviceScale, ancestry.clips, ancestry.clipPaths);
     if (ancestry.masked)
         entry.unrepresented.add(Unrepresented::Mask);
     if (ancestry.filtered)
