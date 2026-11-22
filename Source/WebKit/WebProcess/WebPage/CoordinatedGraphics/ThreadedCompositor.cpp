@@ -593,6 +593,52 @@ static int packExportShelves(Vector<std::pair<const ExportPartToPlace*, IntRect>
     return y + shelf;
 }
 
+// Bruma (webkit-layers step 2): a clip path of the table as its verbs and
+// points (WPEBufferLayerPathVerb), a conic as quadratics as WebCore's paths
+// walk it (PathSkia::applySegments).
+static ExportedLayerPath exportedPath(const SkPath& path)
+{
+    using enum ExportedLayerPathVerb;
+    ExportedLayerPath out;
+    out.evenOdd = path.getFillType() == SkPathFillType::kEvenOdd || path.getFillType() == SkPathFillType::kInverseEvenOdd;
+    auto add = [&](ExportedLayerPathVerb verb, std::span<const SkPoint> points) {
+        out.verbs.append(verb);
+        for (const auto& point : points)
+            out.points.append({ point.fX, point.fY });
+    };
+    SkPath::RawIter iter(path);
+    std::array<SkPoint, 4> points;
+    while (true) {
+        switch (iter.next(points.data())) {
+        case SkPath::kMove_Verb:
+            add(Move, std::span(points).first(1));
+            break;
+        case SkPath::kLine_Verb:
+            add(Line, std::span(points).subspan(1, 1));
+            break;
+        case SkPath::kQuad_Verb:
+            add(Quad, std::span(points).subspan(1, 2));
+            break;
+        case SkPath::kCubic_Verb:
+            add(Cubic, std::span(points).subspan(1, 3));
+            break;
+        case SkPath::kConic_Verb: {
+            constexpr int quadCountLog2 = 2;
+            std::array<SkPoint, 1 + 2 * (1 << quadCountLog2)> quads;
+            SkPath::ConvertConicToQuads(points[0], points[1], points[2], iter.conicWeight(), quads.data(), quadCountLog2);
+            for (unsigned i = 0; i < 1 << quadCountLog2; ++i)
+                add(Quad, std::span(quads).subspan(1 + 2 * i, 2));
+            break;
+        }
+        case SkPath::kClose_Verb:
+            add(Close, { });
+            break;
+        case SkPath::kDone_Verb:
+            return out;
+        }
+    }
+}
+
 void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, const IntSize& size)
 {
     m_exportPlan.clear();
@@ -612,6 +658,8 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.opacity = layer.opacity;
         entry.clip = layer.clip;
         entry.roundedClip = layer.roundedClip;
+        for (const auto& path : layer.clipPaths)
+            entry.clipPaths.append(exportedPath(path));
         entry.unrepresented = layer.unrepresented.toRaw();
         entry.rect = layer.rect;
         entry.input = WTF::move(layer.input);

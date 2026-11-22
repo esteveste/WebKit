@@ -27,6 +27,20 @@ header: "ExportedLayer.h"
     uint32_t turns;
 }
 
+[CustomHeader] enum class WebKit::ExportedLayerPathVerb : uint8_t {
+    Move,
+    Line,
+    Quad,
+    Cubic,
+    Close
+}
+
+[CustomHeader] struct WebKit::ExportedLayerPath {
+    Vector<WebKit::ExportedLayerPathVerb> verbs;
+    Vector<WebCore::FloatPoint> points;
+    bool evenOdd;
+}
+
 [CustomHeader] struct WebKit::ExportedLayer {
     uint64_t id;
     bool isHole;
@@ -34,6 +48,7 @@ header: "ExportedLayer.h"
     float opacity;
     std::optional<WebCore::FloatRect> clip;
     std::optional<WebCore::FloatRoundedRect> roundedClip;
+    Vector<WebKit::ExportedLayerPath> clipPaths;
     uint8_t unrepresented;
     WebCore::FloatRect rect;
     Vector<WebKit::ExportedLayerPart> parts;

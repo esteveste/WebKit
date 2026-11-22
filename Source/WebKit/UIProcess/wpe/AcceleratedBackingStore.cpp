@@ -301,14 +301,41 @@ void AcceleratedBackingStore::renderPendingBuffer()
         Vector<WPEBufferLayer> layers;
         Vector<WPEBufferLayerPart> parts;
         Vector<WPERectangle> input;
+        Vector<WPEBufferLayerPath> paths;
+        Vector<guint8> verbs;
+        Vector<float> points;
         for (const auto& layer : m_pendingLayers) {
             for (const auto& part : layer.parts)
                 parts.append({ { part.slot.x(), part.slot.y(), part.slot.width(), part.slot.height() }, { part.rect.x(), part.rect.y(), part.rect.width(), part.rect.height() }, part.turns });
             for (const auto& rect : layer.input)
                 input.append({ rect.x(), rect.y(), rect.width(), rect.height() });
+            for (const auto& path : layer.clipPaths) {
+                for (auto verb : path.verbs) {
+                    static_assert(static_cast<guint8>(ExportedLayerPathVerb::Close) == WPE_BUFFER_LAYER_PATH_CLOSE);
+                    verbs.append(static_cast<guint8>(verb));
+                }
+                for (const auto& point : path.points)
+                    points.appendList({ point.x(), point.y() });
+            }
+        }
+        size_t verbIndex = 0;
+        size_t pointIndex = 0;
+        for (const auto& layer : m_pendingLayers) {
+            for (const auto& path : layer.clipPaths) {
+                WPEBufferLayerPath entry { };
+                entry.n_verbs = path.verbs.size();
+                entry.verbs = entry.n_verbs ? verbs.span().subspan(verbIndex).data() : nullptr;
+                entry.n_points = path.points.size();
+                entry.points = entry.n_points ? points.span().subspan(pointIndex).data() : nullptr;
+                entry.even_odd = path.evenOdd;
+                verbIndex += entry.n_verbs;
+                pointIndex += 2 * entry.n_points;
+                paths.append(entry);
+            }
         }
         size_t partIndex = 0;
         size_t inputIndex = 0;
+        size_t pathIndex = 0;
         for (const auto& layer : m_pendingLayers) {
             WPEBufferLayer entry { };
             entry.id = layer.id;
@@ -338,8 +365,11 @@ void AcceleratedBackingStore::renderPendingBuffer()
             entry.parts = entry.n_parts ? parts.span().subspan(partIndex).data() : nullptr;
             entry.n_input = layer.input.size();
             entry.input = entry.n_input ? input.span().subspan(inputIndex).data() : nullptr;
+            entry.n_clip_paths = layer.clipPaths.size();
+            entry.clip_paths = entry.n_clip_paths ? paths.span().subspan(pathIndex).data() : nullptr;
             partIndex += entry.n_parts;
             inputIndex += entry.n_input;
+            pathIndex += entry.n_clip_paths;
             layers.append(entry);
         }
         wpe_buffer_set_layers(m_pendingBuffer.get(), layers.span().data(), layers.size());

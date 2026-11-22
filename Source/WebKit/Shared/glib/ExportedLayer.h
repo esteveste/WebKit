@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <WebCore/FloatPoint.h>
 #include <WebCore/FloatRect.h>
 #include <WebCore/FloatRoundedRect.h>
 #include <WebCore/IntRect.h>
@@ -42,6 +43,18 @@ struct ExportedLayerPart {
     uint32_t turns { 0 }; // quarter turns clockwise the slot holds it at (0 or 1)
 };
 
+// A verb of a clip path, as WPEBufferLayerPathVerb: the points it takes are
+// 1, 1, 2, 3 and 0.
+enum class ExportedLayerPathVerb : uint8_t { Move, Line, Quad, Cubic, Close };
+
+// A path that clips an entry, in its pixels: its verbs, their points, and its
+// fill rule.
+struct ExportedLayerPath {
+    Vector<ExportedLayerPathVerb> verbs;
+    Vector<WebCore::FloatPoint> points;
+    bool evenOdd { false };
+};
+
 struct ExportedLayer {
     uint64_t id { 0 };
     bool isHole { false }; // a place for the embedder's content; else contents painted apart
@@ -49,6 +62,7 @@ struct ExportedLayer {
     float opacity { 1 }; // its own and its ancestors', multiplied
     std::optional<WebCore::FloatRect> clip; // in the page's device pixels
     std::optional<WebCore::FloatRoundedRect> roundedClip; // in its pixels
+    Vector<ExportedLayerPath> clipPaths; // in its pixels; it is clipped to their intersection
     uint8_t unrepresented { 0 }; // what applies to it the table cannot say
     WebCore::FloatRect rect; // contents: its element's border box; hole: where the content goes
     Vector<ExportedLayerPart> parts; // contents: its pixels in the buffer
