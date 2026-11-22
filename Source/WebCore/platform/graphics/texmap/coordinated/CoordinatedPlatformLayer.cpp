@@ -819,6 +819,25 @@ const EventRegion& CoordinatedPlatformLayer::eventRegion() const
     return m_eventRegion;
 }
 
+// Bruma (webkit-layers step 2): a clip path WebCore built from one rect,
+// rounded rect or ellipse (inset(), circle(), ellipse(), xywh(), rect()), as
+// that rounded rect, for the layer table: Skia cannot tell the curves of a
+// rounded rect built as curves (inset()'s) from any other path.
+static std::optional<FloatRoundedRect> roundedRectOfClipPath(const Path& path)
+{
+    const auto* segment = path.singleSegmentIfExists();
+    if (!segment)
+        return std::nullopt;
+    return WTF::switchOn(segment->data(),
+        [](const PathRect& rect) -> std::optional<FloatRoundedRect> { return FloatRoundedRect(rect.rect); },
+        [](const PathRoundedRect& rect) -> std::optional<FloatRoundedRect> { return rect.roundedRect; },
+        [](const PathEllipseInRect& ellipse) -> std::optional<FloatRoundedRect> {
+            const FloatSize half(ellipse.rect.width() / 2, ellipse.rect.height() / 2);
+            return FloatRoundedRect(ellipse.rect, CornerRadii(half, half, half, half));
+        },
+        [](const auto&) -> std::optional<FloatRoundedRect> { return std::nullopt; });
+}
+
 void CoordinatedPlatformLayer::setClipPath(const Path& path, WindRule windRule)
 {
     assertIsHeld(m_lock);
@@ -1407,6 +1426,9 @@ void CoordinatedPlatformLayer::flushCompositingStateOnSkiaTarget(const OptionSet
         }
 
         if (m_pendingChanges.contains(Change::ClipPath)) {
+            // Bruma (webkit-layers step 2): its shape first, while the path is
+            // still its one segment: platformPath() makes it a Skia path.
+            layer.setClipShape(roundedRectOfClipPath(m_clipPath.path));
             auto clipPath = *m_clipPath.path.platformPath();
             clipPath.setFillType(m_clipPath.windRule == WindRule::EvenOdd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
             layer.setClipPath(WTF::move(clipPath));
