@@ -275,6 +275,32 @@ void Path::clear()
 
 void Path::translate(const FloatSize& delta)
 {
+    // A rect, rounded rect or ellipse moved is still one, so whoever reads
+    // the path later (a compositor clipping by it) can still tell it from a
+    // general path. Through transform() it became a platform path.
+    if (auto* segment = asSingle()) {
+        auto moved = WTF::switchOn(segment->data(),
+            [&](const PathRect& data) -> std::optional<PathSegment> {
+                auto copy = data;
+                copy.rect.move(delta);
+                return PathSegment(WTF::move(copy));
+            },
+            [&](const PathRoundedRect& data) -> std::optional<PathSegment> {
+                auto copy = data;
+                copy.roundedRect.move(delta);
+                return PathSegment(WTF::move(copy));
+            },
+            [&](const PathEllipseInRect& data) -> std::optional<PathSegment> {
+                auto copy = data;
+                copy.rect.move(delta);
+                return PathSegment(WTF::move(copy));
+            },
+            [](const auto&) -> std::optional<PathSegment> { return std::nullopt; });
+        if (moved) {
+            *segment = WTF::move(*moved);
+            return;
+        }
+    }
     transform(AffineTransform::makeTranslation(delta));
 }
 
