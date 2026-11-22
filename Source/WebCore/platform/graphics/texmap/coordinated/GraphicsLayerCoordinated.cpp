@@ -332,7 +332,12 @@ std::optional<FloatRect> GraphicsLayerCoordinated::exportHoleRect() const
             auto position = offset;
             position.moveBy(coordinated.position());
             if (coordinated.m_exportHoleID && coordinated.m_exportHoleContents) {
+                // What of the content shows: inside its clip (a replaced
+                // element's content larger than its box is clipped to it,
+                // and the frame's border there is painted).
                 auto rect = *coordinated.m_exportHoleContents;
+                if (!coordinated.m_exportHoleClip.rect().isEmpty())
+                    rect.intersect(coordinated.m_exportHoleClip.rect());
                 rect.moveBy(position);
                 rect.move(-coordinated.boundsOrigin().x(), -coordinated.boundsOrigin().y());
                 return rect;

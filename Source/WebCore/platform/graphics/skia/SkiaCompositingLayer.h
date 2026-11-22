@@ -159,6 +159,8 @@ public:
         // pixels.
         FloatSize request;
         std::optional<FloatSize> natural;
+        // Hole: what of its rect shows, inside its content's clip.
+        FloatRect shown;
         // Contents: what it paints, filter outsets included (bounds), as the
         // parts stored: the bands around its hole (E1-H), else its bounds.
         IntRect bounds;
