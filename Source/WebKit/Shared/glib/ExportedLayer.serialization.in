@@ -51,6 +51,8 @@ header: "ExportedLayer.h"
     Vector<WebKit::ExportedLayerPath> clipPaths;
     uint8_t unrepresented;
     WebCore::FloatRect rect;
+    WebCore::FloatSize request;
+    std::optional<WebCore::FloatSize> natural;
     Vector<WebKit::ExportedLayerPart> parts;
     Vector<WebCore::IntRect> input;
 }

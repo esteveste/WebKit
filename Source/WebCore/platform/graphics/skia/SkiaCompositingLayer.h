@@ -98,12 +98,16 @@ public:
     // alone, in its own pixels. Nested exports are not supported.
     void setExportID(uint64_t id) { m_exportID = id; }
     // Step 2: a place for content the embedder draws (a window): where the
-    // content goes, and its clip, in layer coordinates (0: not a hole).
-    void setExportHole(uint64_t id, const FloatRect& contents, const FloatRoundedRect& clip)
+    // content goes, and its clip, in layer coordinates (0: not a hole); step
+    // 3: the size its layout asks of the content, and the content's natural
+    // size it was laid out for (a replaced element's), in CSS pixels.
+    void setExportHole(uint64_t id, const FloatRect& contents, const FloatRoundedRect& clip, const FloatSize& request, const std::optional<FloatSize>& natural)
     {
         m_exportHoleID = id;
         m_exportHoleContents = contents;
         m_exportHoleClip = clip;
+        m_exportHoleRequest = request;
+        m_exportHoleNatural = natural;
     }
     // On a clip-path's mask layer: the rect, rounded rect or ellipse its path
     // was built from, if it was (the table says those as clips, not paths).
@@ -150,6 +154,11 @@ public:
         // Contents: its element's border box (empty: not a box). Hole: where
         // the content goes.
         FloatRect rect;
+        // Hole: the size its layout asks of the content, and the content's
+        // natural size the layout used (none: not a replaced element), in its
+        // pixels.
+        FloatSize request;
+        std::optional<FloatSize> natural;
         // Contents: what it paints, filter outsets included (bounds), as the
         // parts stored: the bands around its hole (E1-H), else its bounds.
         IntRect bounds;
@@ -452,6 +461,8 @@ private:
     uint64_t m_exportHoleID { 0 }; // Bruma (webkit-layers step 2)
     FloatRect m_exportHoleContents;
     FloatRoundedRect m_exportHoleClip;
+    FloatSize m_exportHoleRequest;
+    std::optional<FloatSize> m_exportHoleNatural;
     bool m_paintingAsExportRoot { false }; // its own opacity is the embedder's
     std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)
     std::optional<FloatRoundedRect> m_clipShape; // Bruma (webkit-layers step 2)

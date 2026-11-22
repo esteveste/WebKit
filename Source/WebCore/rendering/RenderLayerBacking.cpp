@@ -1220,6 +1220,10 @@ static void updateExportID(RenderLayerModelObject& renderer, GraphicsLayer* grap
 // the embedder's content goes: `contentsBox()`, a replaced element's
 // `replacedContentRect()`) with that content's clip (its inner border's
 // rounded rect, as `updateContentsRects()` clips a replaced element's).
+// Step 3 (D2): and the size the hole's layout asks of its content (its
+// content box), and the natural size of that content the layout used (a
+// replaced element's: a <canvas>'s width and height), so the embedder shows
+// its content with the paint laid out for that content's size.
 static void updateExportBox(RenderLayerModelObject& renderer, GraphicsLayer* graphicsLayer, LayoutSize offset, const FloatRect& contentsBox)
 {
 #if USE(COORDINATED_GRAPHICS)
@@ -1235,14 +1239,17 @@ static void updateExportBox(RenderLayerModelObject& renderer, GraphicsLayer* gra
         layer->setExportBox(FloatRect(rect));
     }
     if (!layer->exportHoleID() || !box) {
-        layer->setExportHoleContents(std::nullopt, FloatRoundedRect());
+        layer->setExportHoleContents(std::nullopt, FloatRoundedRect(), { }, std::nullopt);
         return;
     }
     CheckedPtr replaced = dynamicDowncast<RenderReplaced>(*box);
     auto borderShape = replaced ? replaced->borderShapeForContentClipping(replaced->borderBoxRect()) : BorderShape::shapeForBorderRect(box->style(), box->borderBoxRect());
     auto clip = borderShape.deprecatedPixelSnappedInnerRoundedRect(box->document().deviceScaleFactor());
     clip.move(offset);
-    layer->setExportHoleContents(contentsBox, clip);
+    std::optional<FloatSize> natural;
+    if (replaced && !is<RenderWidget>(*replaced))
+        natural = FloatSize(replaced->intrinsicSize());
+    layer->setExportHoleContents(contentsBox, clip, FloatSize(box->contentBoxRect().size()), natural);
 #else
     UNUSED_PARAM(renderer);
     UNUSED_PARAM(graphicsLayer);

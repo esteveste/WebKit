@@ -153,7 +153,7 @@ public:
     void setOpacity(float) WTF_REQUIRES_LOCK(m_lock);
     // Bruma (webkit-layers E1): exported (0: not), and step 2: a hole (0:
     // not), with where its content goes and that content's clip.
-    void setExportID(uint64_t exportID, uint64_t holeID, const std::optional<FloatRect>& holeContents, const FloatRoundedRect& holeClip) WTF_REQUIRES_LOCK(m_lock);
+    void setExportID(uint64_t exportID, uint64_t holeID, const std::optional<FloatRect>& holeContents, const FloatRoundedRect& holeClip, const FloatSize& holeRequest, const std::optional<FloatSize>& holeNatural) WTF_REQUIRES_LOCK(m_lock);
     // Bruma (webkit-layers E1-H): where an exported layer's window shows
     // through, in layer coordinates: neither tiled nor exported.
     void setExportHoleRect(const std::optional<FloatRect>& hole, const std::optional<FloatRect>& box);
@@ -319,6 +319,8 @@ private:
     uint64_t m_exportHoleID WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     std::optional<FloatRect> m_exportHoleContents WTF_GUARDED_BY_LOCK(m_lock);
     FloatRoundedRect m_exportHoleClip WTF_GUARDED_BY_LOCK(m_lock);
+    FloatSize m_exportHoleRequest WTF_GUARDED_BY_LOCK(m_lock);
+    std::optional<FloatSize> m_exportHoleNatural WTF_GUARDED_BY_LOCK(m_lock);
     std::optional<FloatRect> m_exportHoleRect WTF_GUARDED_BY_LOCK(m_lock);
     std::optional<FloatRect> m_exportBoxRect WTF_GUARDED_BY_LOCK(m_lock); // Bruma (webkit-layers X3)
     BlendMode m_blendMode WTF_GUARDED_BY_LOCK(m_lock) { BlendMode::Normal };

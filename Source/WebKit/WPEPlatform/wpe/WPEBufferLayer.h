@@ -134,6 +134,13 @@ typedef struct {
  *   layer's pixels: it is clipped to their intersection, as to @clip and
  *   @rounded_clip (a clip-path, or a clip its two clips cannot say)
  * @n_clip_paths: the number of @clip_paths
+ * @request: for a hole, the size its layout asks of the content (its content
+ *   box), width and height in the layer's pixels
+ * @has_natural: for a hole, whether it is a replaced element, laid out for
+ *   its content's natural size (@natural)
+ * @natural: that natural size (a <canvas>'s width and height), width and
+ *   height in the layer's pixels: the embedder shows content of that size
+ *   with this paint
  *
  * A layer of the frame a #WPEBuffer holds, painted apart or left for the
  * embedder, which composites it with these properties. Layers come in the
@@ -157,6 +164,9 @@ typedef struct {
     guint n_input;
     const WPEBufferLayerPath *clip_paths;
     guint n_clip_paths;
+    float request[2];
+    gboolean has_natural;
+    float natural[2];
 } WPEBufferLayer;
 
 G_END_DECLS

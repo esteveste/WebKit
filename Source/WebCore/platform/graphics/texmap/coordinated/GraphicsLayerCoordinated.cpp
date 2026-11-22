@@ -290,13 +290,17 @@ void GraphicsLayerCoordinated::setExportHoleID(uint64_t holeID)
 }
 
 // Bruma (webkit-layers step 2): a hole's content rect and its clip, in this
-// layer's coordinates (set by RenderLayerBacking with its geometry).
-void GraphicsLayerCoordinated::setExportHoleContents(const std::optional<FloatRect>& rect, const FloatRoundedRect& clip)
+// layer's coordinates (set by RenderLayerBacking with its geometry), and
+// (step 3) the size its layout asks of the content and the content's natural
+// size it was laid out for.
+void GraphicsLayerCoordinated::setExportHoleContents(const std::optional<FloatRect>& rect, const FloatRoundedRect& clip, const FloatSize& request, const std::optional<FloatSize>& natural)
 {
-    if (m_exportHoleContents == rect && m_exportHoleClip == clip)
+    if (m_exportHoleContents == rect && m_exportHoleClip == clip && m_exportHoleRequest == request && m_exportHoleNatural == natural)
         return;
     m_exportHoleContents = rect;
     m_exportHoleClip = clip;
+    m_exportHoleRequest = request;
+    m_exportHoleNatural = natural;
     noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
 }
 
@@ -1174,7 +1178,7 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
         m_platformLayer->setOpacity(m_opacity);
 
     if (m_pendingChanges.contains(Change::Export))
-        m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip);
+        m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural);
 
     if (m_pendingChanges.contains(Change::BlendMode))
         m_platformLayer->setBlendMode(m_blendMode);

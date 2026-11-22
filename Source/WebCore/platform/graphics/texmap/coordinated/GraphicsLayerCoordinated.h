@@ -58,7 +58,7 @@ public:
     // content goes in this layer and its clip (0: not a hole).
     void setExportHoleID(uint64_t);
     uint64_t exportHoleID() const { return m_exportHoleID; }
-    void setExportHoleContents(const std::optional<FloatRect>&, const FloatRoundedRect&);
+    void setExportHoleContents(const std::optional<FloatRect>&, const FloatRoundedRect&, const FloatSize& request, const std::optional<FloatSize>& natural);
     void setExportBox(const std::optional<FloatRect>&); // Bruma (webkit-layers X3)
 
 private:
@@ -223,6 +223,8 @@ private:
     uint64_t m_exportHoleID { 0 };
     std::optional<FloatRect> m_exportHoleContents;
     FloatRoundedRect m_exportHoleClip;
+    FloatSize m_exportHoleRequest;
+    std::optional<FloatSize> m_exportHoleNatural;
     std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)
     EnumSet<Change> m_pendingChanges;
     bool m_hasDescendantsWithPendingChanges { false };

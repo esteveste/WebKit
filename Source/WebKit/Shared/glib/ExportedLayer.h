@@ -65,6 +65,8 @@ struct ExportedLayer {
     Vector<ExportedLayerPath> clipPaths; // in its pixels; it is clipped to their intersection
     uint8_t unrepresented { 0 }; // what applies to it the table cannot say
     WebCore::FloatRect rect; // contents: its element's border box; hole: where the content goes
+    WebCore::FloatSize request; // hole: the size its layout asks of the content
+    std::optional<WebCore::FloatSize> natural; // hole: the content's natural size it was laid out for
     Vector<ExportedLayerPart> parts; // contents: its pixels in the buffer
     Vector<WebCore::IntRect> input; // contents: where it takes the pointer
 };

@@ -361,6 +361,13 @@ void AcceleratedBackingStore::renderPendingBuffer()
             entry.unrepresented = layer.unrepresented;
             const float rect[4] = { layer.rect.x(), layer.rect.y(), layer.rect.width(), layer.rect.height() };
             std::ranges::copy(rect, entry.rect);
+            entry.request[0] = layer.request.width();
+            entry.request[1] = layer.request.height();
+            if (layer.natural) {
+                entry.has_natural = TRUE;
+                entry.natural[0] = layer.natural->width();
+                entry.natural[1] = layer.natural->height();
+            }
             entry.n_parts = layer.parts.size();
             entry.parts = entry.n_parts ? parts.span().subspan(partIndex).data() : nullptr;
             entry.n_input = layer.input.size();

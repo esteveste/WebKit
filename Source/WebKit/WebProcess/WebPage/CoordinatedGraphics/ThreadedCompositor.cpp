@@ -662,6 +662,8 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
             entry.clipPaths.append(exportedPath(path));
         entry.unrepresented = layer.unrepresented.toRaw();
         entry.rect = layer.rect;
+        entry.request = layer.request;
+        entry.natural = layer.natural;
         entry.input = WTF::move(layer.input);
         m_exportPlan.append({ layer.layer, layer.toPixels, WTF::move(entry), { } });
         // A part longer than the page is wide (stored turned or not) is

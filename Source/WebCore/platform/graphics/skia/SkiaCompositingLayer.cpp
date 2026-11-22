@@ -1909,6 +1909,9 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             clips.append({ m_exportHoleClip, m_transforms.combined });
         resolveExportedProperties(hole, m_transforms.combined, deviceScale, clips, own.clipPaths);
         hole.rect = FloatRect(m_exportHoleContents.x() * deviceScale, m_exportHoleContents.y() * deviceScale, m_exportHoleContents.width() * deviceScale, m_exportHoleContents.height() * deviceScale);
+        hole.request = m_exportHoleRequest.scaled(deviceScale);
+        if (m_exportHoleNatural)
+            hole.natural = m_exportHoleNatural->scaled(deviceScale);
         if (own.masked)
             hole.unrepresented.add(Unrepresented::Mask);
         if (own.filtered)
