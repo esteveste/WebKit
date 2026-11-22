@@ -38,8 +38,10 @@ G_BEGIN_DECLS
 
 /**
  * WPEBufferLayerUnrepresented:
- * @WPE_BUFFER_LAYER_UNREPRESENTED_CLIP: a clip the layer's two clips cannot say
- * @WPE_BUFFER_LAYER_UNREPRESENTED_MASK: a mask or a clip-path
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_CLIP: a clip under a projection the layer
+ *   does not share (not a path in its pixels)
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_MASK: a mask image (mask-image, or a
+ *   clip-path that is a url())
  * @WPE_BUFFER_LAYER_UNREPRESENTED_FILTER: a filter of an ancestor (or, for a hole, its own)
  * @WPE_BUFFER_LAYER_UNREPRESENTED_HOLE: a hole the layer's parts could not be cut around
  *
@@ -67,6 +69,44 @@ typedef struct {
 } WPEBufferLayerPart;
 
 /**
+ * WPEBufferLayerPathVerb:
+ * @WPE_BUFFER_LAYER_PATH_MOVE: starts a contour at its point
+ * @WPE_BUFFER_LAYER_PATH_LINE: a line to its point
+ * @WPE_BUFFER_LAYER_PATH_QUAD: a quadratic curve: its control point, its end
+ * @WPE_BUFFER_LAYER_PATH_CUBIC: a cubic curve: its two control points, its end
+ * @WPE_BUFFER_LAYER_PATH_CLOSE: closes the contour (no point)
+ *
+ * A verb of a #WPEBufferLayerPath, with the points it takes.
+ */
+typedef enum {
+    WPE_BUFFER_LAYER_PATH_MOVE,
+    WPE_BUFFER_LAYER_PATH_LINE,
+    WPE_BUFFER_LAYER_PATH_QUAD,
+    WPE_BUFFER_LAYER_PATH_CUBIC,
+    WPE_BUFFER_LAYER_PATH_CLOSE
+} WPEBufferLayerPathVerb;
+
+/**
+ * WPEBufferLayerPath:
+ * @verbs: (array length=n_verbs): #WPEBufferLayerPathVerb values
+ * @n_verbs: the number of @verbs
+ * @points: (array length=n_points): x, y of each point the verbs take, in
+ *   order
+ * @n_points: the number of points (half the floats in @points)
+ * @even_odd: its fill rule: even-odd, else nonzero
+ *
+ * A path that clips a #WPEBufferLayer, in the layer's pixels: what it fills
+ * by its rule. An empty path clips everything away.
+ */
+typedef struct {
+    const guint8 *verbs;
+    guint n_verbs;
+    const float *points;
+    guint n_points;
+    gboolean even_odd;
+} WPEBufferLayerPath;
+
+/**
  * WPEBufferLayer:
  * @id: the id the page gave the layer
  * @is_hole: whether it is a place for content the embedder draws (an element
@@ -90,6 +130,10 @@ typedef struct {
  * @n_parts: the number of @parts
  * @input: for contents, where it takes the pointer, in the layer's pixels
  * @n_input: the number of @input rects
+ * @clip_paths: (array length=n_clip_paths): paths that clip it, in the
+ *   layer's pixels: it is clipped to their intersection, as to @clip and
+ *   @rounded_clip (a clip-path, or a clip its two clips cannot say)
+ * @n_clip_paths: the number of @clip_paths
  *
  * A layer of the frame a #WPEBuffer holds, painted apart or left for the
  * embedder, which composites it with these properties. Layers come in the
@@ -111,6 +155,8 @@ typedef struct {
     guint n_parts;
     const WPERectangle *input;
     guint n_input;
+    const WPEBufferLayerPath *clip_paths;
+    guint n_clip_paths;
 } WPEBufferLayer;
 
 G_END_DECLS

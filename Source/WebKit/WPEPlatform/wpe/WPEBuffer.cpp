@@ -63,11 +63,15 @@ struct _WPEBufferPrivate {
         GDestroyNotify destroyFunction;
     } userData;
 
-    // The frame's layer table (wpe_buffer_set_layers()), with the parts and
-    // input rects its entries point into.
+    // The frame's layer table (wpe_buffer_set_layers()), with the parts,
+    // input rects and clip paths its entries point into, and the paths'
+    // verbs and points.
     Vector<WPEBufferLayer> layers;
     Vector<WPEBufferLayerPart> layerParts;
     Vector<WPERectangle> layerInput;
+    Vector<WPEBufferLayerPath> layerPaths;
+    Vector<guint8> pathVerbs;
+    Vector<float> pathPoints;
 };
 
 WEBKIT_DEFINE_ABSTRACT_TYPE(WPEBuffer, wpe_buffer, G_TYPE_OBJECT)
@@ -446,23 +450,47 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
     priv->layers.clear();
     priv->layerParts.clear();
     priv->layerInput.clear();
+    priv->layerPaths.clear();
+    priv->pathVerbs.clear();
+    priv->pathPoints.clear();
     if (!layersCount)
         return;
+    // Everything copied first, then pointed into (the vectors no longer grow).
     auto source = unsafeMakeSpan(layers, layersCount);
     for (const auto& layer : source) {
         if (layer.n_parts)
             priv->layerParts.append(unsafeMakeSpan(layer.parts, layer.n_parts));
         if (layer.n_input)
             priv->layerInput.append(unsafeMakeSpan(layer.input, layer.n_input));
+        if (!layer.n_clip_paths)
+            continue;
+        for (const auto& path : unsafeMakeSpan(layer.clip_paths, layer.n_clip_paths)) {
+            priv->layerPaths.append(path);
+            if (path.n_verbs)
+                priv->pathVerbs.append(unsafeMakeSpan(path.verbs, path.n_verbs));
+            if (path.n_points)
+                priv->pathPoints.append(unsafeMakeSpan(path.points, 2 * path.n_points));
+        }
+    }
+    size_t verbs = 0;
+    size_t points = 0;
+    for (auto& path : priv->layerPaths) {
+        path.verbs = path.n_verbs ? priv->pathVerbs.span().subspan(verbs).data() : nullptr;
+        path.points = path.n_points ? priv->pathPoints.span().subspan(points).data() : nullptr;
+        verbs += path.n_verbs;
+        points += 2 * path.n_points;
     }
     size_t parts = 0;
     size_t input = 0;
+    size_t paths = 0;
     for (const auto& layer : source) {
         auto copy = layer;
         copy.parts = layer.n_parts ? priv->layerParts.span().subspan(parts).data() : nullptr;
         copy.input = layer.n_input ? priv->layerInput.span().subspan(input).data() : nullptr;
+        copy.clip_paths = layer.n_clip_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
         parts += layer.n_parts;
         input += layer.n_input;
+        paths += layer.n_clip_paths;
         priv->layers.append(copy);
     }
 }
