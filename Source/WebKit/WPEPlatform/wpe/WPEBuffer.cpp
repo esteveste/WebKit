@@ -462,14 +462,17 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
             priv->layerParts.append(unsafeMakeSpan(layer.parts, layer.n_parts));
         if (layer.n_input)
             priv->layerInput.append(unsafeMakeSpan(layer.input, layer.n_input));
-        if (!layer.n_clip_paths)
-            continue;
-        for (const auto& path : unsafeMakeSpan(layer.clip_paths, layer.n_clip_paths)) {
-            priv->layerPaths.append(path);
-            if (path.n_verbs)
-                priv->pathVerbs.append(unsafeMakeSpan(path.verbs, path.n_verbs));
-            if (path.n_points)
-                priv->pathPoints.append(unsafeMakeSpan(path.points, 2 * path.n_points));
+        // Its clip paths, then its inner ones.
+        for (auto [list, count] : { std::pair { layer.clip_paths, layer.n_clip_paths }, std::pair { layer.inner_clip_paths, layer.n_inner_clip_paths } }) {
+            if (!count)
+                continue;
+            for (const auto& path : unsafeMakeSpan(list, count)) {
+                priv->layerPaths.append(path);
+                if (path.n_verbs)
+                    priv->pathVerbs.append(unsafeMakeSpan(path.verbs, path.n_verbs));
+                if (path.n_points)
+                    priv->pathPoints.append(unsafeMakeSpan(path.points, 2 * path.n_points));
+            }
         }
     }
     size_t verbs = 0;
@@ -488,9 +491,11 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
         copy.parts = layer.n_parts ? priv->layerParts.span().subspan(parts).data() : nullptr;
         copy.input = layer.n_input ? priv->layerInput.span().subspan(input).data() : nullptr;
         copy.clip_paths = layer.n_clip_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
+        paths += layer.n_clip_paths;
+        copy.inner_clip_paths = layer.n_inner_clip_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
+        paths += layer.n_inner_clip_paths;
         parts += layer.n_parts;
         input += layer.n_input;
-        paths += layer.n_clip_paths;
         priv->layers.append(copy);
     }
 }

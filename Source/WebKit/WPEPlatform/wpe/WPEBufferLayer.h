@@ -118,7 +118,10 @@ typedef struct {
  *   w = x·m[3] + y·m[7] + m[15]
  * @opacity: its opacity and its ancestors', multiplied (not in its pixels)
  * @has_clip: whether @clip clips it
- * @clip: a clip, x, y, width, height in the buffer's pixels
+ * @clip: a clip, x, y, width, height in the buffer's pixels. This clip,
+ *   @rounded_clip and @clip_paths are what clips it from outside what the
+ *   embedder may move on its own (contents and the holes in it; a hole in no
+ *   contents): moving it, the embedder leaves them where they are on the page
  * @has_rounded_clip: whether @rounded_clip clips it
  * @rounded_clip: a clip, x, y, width, height in the layer's pixels
  * @rounded_clip_radii: its corners' radii, width and height each: top left,
@@ -141,6 +144,15 @@ typedef struct {
  * @natural: that natural size (a <canvas>'s width and height), width and
  *   height in the layer's pixels: the embedder shows content of that size
  *   with this paint
+ * @has_inner_rounded_clip: for a hole, whether @inner_rounded_clip clips it
+ * @inner_rounded_clip: for a hole, a clip from inside what is moved with it
+ *   (its contents' clips of their children down to it, its own clip-path,
+ *   its content's clip), x, y, width, height in the layer's pixels: it moves
+ *   with the hole
+ * @inner_rounded_clip_radii: its corners' radii, as @rounded_clip_radii
+ * @inner_clip_paths: (array length=n_inner_clip_paths): for a hole, paths
+ *   that clip it from inside what is moved with it, in the layer's pixels
+ * @n_inner_clip_paths: the number of @inner_clip_paths
  *
  * A layer of the frame a #WPEBuffer holds, painted apart or left for the
  * embedder, which composites it with these properties. Layers come in the
@@ -167,6 +179,11 @@ typedef struct {
     float request[2];
     gboolean has_natural;
     float natural[2];
+    gboolean has_inner_rounded_clip;
+    float inner_rounded_clip[4];
+    float inner_rounded_clip_radii[8];
+    const WPEBufferLayerPath *inner_clip_paths;
+    guint n_inner_clip_paths;
 } WPEBufferLayer;
 
 G_END_DECLS
