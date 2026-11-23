@@ -60,9 +60,13 @@ struct ExportedLayer {
     bool isHole { false }; // a place for the embedder's content; else contents painted apart
     WebCore::TransformationMatrix transform; // its pixels to the page's device pixels
     float opacity { 1 }; // its own and its ancestors', multiplied
+    // What clips it from outside what the embedder may move (it stays on the page).
     std::optional<WebCore::FloatRect> clip; // in the page's device pixels
     std::optional<WebCore::FloatRoundedRect> roundedClip; // in its pixels
     Vector<ExportedLayerPath> clipPaths; // in its pixels; it is clipped to their intersection
+    // Hole: what clips it from inside what is moved with it (it moves with it).
+    std::optional<WebCore::FloatRoundedRect> innerRoundedClip; // in its pixels
+    Vector<ExportedLayerPath> innerClipPaths; // in its pixels
     uint8_t unrepresented { 0 }; // what applies to it the table cannot say
     WebCore::FloatRect rect; // contents: its element's border box; hole: where the content goes
     WebCore::FloatSize request; // hole: the size its layout asks of the content

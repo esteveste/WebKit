@@ -304,30 +304,39 @@ void AcceleratedBackingStore::renderPendingBuffer()
         Vector<WPEBufferLayerPath> paths;
         Vector<guint8> verbs;
         Vector<float> points;
+        // An entry's clip paths, then its inner ones, one after the other.
+        auto allPaths = [](const ExportedLayer& layer) {
+            Vector<const ExportedLayerPath*> all;
+            for (const auto& path : layer.clipPaths)
+                all.append(&path);
+            for (const auto& path : layer.innerClipPaths)
+                all.append(&path);
+            return all;
+        };
         for (const auto& layer : m_pendingLayers) {
             for (const auto& part : layer.parts)
                 parts.append({ { part.slot.x(), part.slot.y(), part.slot.width(), part.slot.height() }, { part.rect.x(), part.rect.y(), part.rect.width(), part.rect.height() }, part.turns });
             for (const auto& rect : layer.input)
                 input.append({ rect.x(), rect.y(), rect.width(), rect.height() });
-            for (const auto& path : layer.clipPaths) {
-                for (auto verb : path.verbs) {
+            for (const auto* path : allPaths(layer)) {
+                for (auto verb : path->verbs) {
                     static_assert(static_cast<guint8>(ExportedLayerPathVerb::Close) == WPE_BUFFER_LAYER_PATH_CLOSE);
                     verbs.append(static_cast<guint8>(verb));
                 }
-                for (const auto& point : path.points)
+                for (const auto& point : path->points)
                     points.appendList({ point.x(), point.y() });
             }
         }
         size_t verbIndex = 0;
         size_t pointIndex = 0;
         for (const auto& layer : m_pendingLayers) {
-            for (const auto& path : layer.clipPaths) {
+            for (const auto* path : allPaths(layer)) {
                 WPEBufferLayerPath entry { };
-                entry.n_verbs = path.verbs.size();
+                entry.n_verbs = path->verbs.size();
                 entry.verbs = entry.n_verbs ? verbs.span().subspan(verbIndex).data() : nullptr;
-                entry.n_points = path.points.size();
+                entry.n_points = path->points.size();
                 entry.points = entry.n_points ? points.span().subspan(pointIndex).data() : nullptr;
-                entry.even_odd = path.evenOdd;
+                entry.even_odd = path->evenOdd;
                 verbIndex += entry.n_verbs;
                 pointIndex += 2 * entry.n_points;
                 paths.append(entry);
@@ -349,14 +358,21 @@ void AcceleratedBackingStore::renderPendingBuffer()
                 const float clip[4] = { layer.clip->x(), layer.clip->y(), layer.clip->width(), layer.clip->height() };
                 std::ranges::copy(clip, entry.clip);
             }
-            if (layer.roundedClip) {
-                entry.has_rounded_clip = TRUE;
-                const auto& r = layer.roundedClip->rect();
-                const auto& radii = layer.roundedClip->radii();
+            auto rounded = [](const WebCore::FloatRoundedRect& clip, float* rectOut, float* radiiOut) {
+                const auto& r = clip.rect();
+                const auto& radii = clip.radii();
                 const float rect[4] = { r.x(), r.y(), r.width(), r.height() };
                 const float corners[8] = { radii.topLeft().width(), radii.topLeft().height(), radii.topRight().width(), radii.topRight().height(), radii.bottomRight().width(), radii.bottomRight().height(), radii.bottomLeft().width(), radii.bottomLeft().height() };
-                std::ranges::copy(rect, entry.rounded_clip);
-                std::ranges::copy(corners, entry.rounded_clip_radii);
+                std::ranges::copy(rect, rectOut);
+                std::ranges::copy(corners, radiiOut);
+            };
+            if (layer.roundedClip) {
+                entry.has_rounded_clip = TRUE;
+                rounded(*layer.roundedClip, entry.rounded_clip, entry.rounded_clip_radii);
+            }
+            if (layer.innerRoundedClip) {
+                entry.has_inner_rounded_clip = TRUE;
+                rounded(*layer.innerRoundedClip, entry.inner_rounded_clip, entry.inner_rounded_clip_radii);
             }
             entry.unrepresented = layer.unrepresented;
             const float rect[4] = { layer.rect.x(), layer.rect.y(), layer.rect.width(), layer.rect.height() };
@@ -374,9 +390,12 @@ void AcceleratedBackingStore::renderPendingBuffer()
             entry.input = entry.n_input ? input.span().subspan(inputIndex).data() : nullptr;
             entry.n_clip_paths = layer.clipPaths.size();
             entry.clip_paths = entry.n_clip_paths ? paths.span().subspan(pathIndex).data() : nullptr;
+            pathIndex += entry.n_clip_paths;
+            entry.n_inner_clip_paths = layer.innerClipPaths.size();
+            entry.inner_clip_paths = entry.n_inner_clip_paths ? paths.span().subspan(pathIndex).data() : nullptr;
+            pathIndex += entry.n_inner_clip_paths;
             partIndex += entry.n_parts;
             inputIndex += entry.n_input;
-            pathIndex += entry.n_clip_paths;
             layers.append(entry);
         }
         wpe_buffer_set_layers(m_pendingBuffer.get(), layers.span().data(), layers.size());

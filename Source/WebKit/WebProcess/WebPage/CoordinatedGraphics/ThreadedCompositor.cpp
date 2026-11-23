@@ -660,6 +660,9 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.roundedClip = layer.roundedClip;
         for (const auto& path : layer.clipPaths)
             entry.clipPaths.append(exportedPath(path));
+        entry.innerRoundedClip = layer.innerRoundedClip;
+        for (const auto& path : layer.innerClipPaths)
+            entry.innerClipPaths.append(exportedPath(path));
         entry.unrepresented = layer.unrepresented.toRaw();
         entry.rect = layer.rect;
         entry.request = layer.request;
