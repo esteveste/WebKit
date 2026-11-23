@@ -1021,6 +1021,26 @@ static bool NODELETE layerOrAncestorIsTransformedOrUsingCompositedScrolling(Rend
     return false;
 }
 
+// Bruma (webkit-layers X2b): whether this layer is exported or painted inside
+// an export (its own composited layers: a button with a transition), so its
+// event region is kept for the embedder's hit test, and (#77) its bounds are
+// not clipped to the view.
+static bool isInExport(const RenderLayer& owningLayer)
+{
+#if USE(COORDINATED_GRAPHICS)
+    for (auto* layer = &owningLayer; layer; layer = layer->paintOrderParent()) {
+        auto* backing = layer->backing();
+        if (!backing)
+            continue;
+        if (auto* graphicsLayer = dynamicDowncast<GraphicsLayerCoordinated>(backing->graphicsLayer()); graphicsLayer && graphicsLayer->exportID())
+            return true;
+    }
+#else
+    UNUSED_PARAM(owningLayer);
+#endif
+    return false;
+}
+
 bool RenderLayerBacking::shouldClipCompositedBounds() const
 {
 #if !PLATFORM(IOS_FAMILY)
@@ -1038,6 +1058,13 @@ bool RenderLayerBacking::shouldClipCompositedBounds() const
         return false;
 
     if (layerOrAncestorIsTransformedOrUsingCompositedScrolling(m_owningLayer))
+        return false;
+
+    // Bruma (webkit-layers, #77): the embedder places an export, and can show
+    // what of it the page does not (a move grab, before the page paints the
+    // window there), as a transformed layer can be moved: its bounds are
+    // whole.
+    if (isInExport(m_owningLayer))
         return false;
 
     return true;
@@ -1257,27 +1284,6 @@ static void updateExportBox(RenderLayerModelObject& renderer, GraphicsLayer* gra
     UNUSED_PARAM(contentsBox);
 #endif
 }
-
-// Bruma (webkit-layers X2b): whether this layer is exported or painted inside
-// an export (its own composited layers: a button with a transition), so its
-// event region is kept for the embedder's hit test.
-#if ENABLE(ASYNC_SCROLLING)
-static bool isInExport(const RenderLayer& owningLayer)
-{
-#if USE(COORDINATED_GRAPHICS)
-    for (auto* layer = &owningLayer; layer; layer = layer->paintOrderParent()) {
-        auto* backing = layer->backing();
-        if (!backing)
-            continue;
-        if (auto* graphicsLayer = dynamicDowncast<GraphicsLayerCoordinated>(backing->graphicsLayer()); graphicsLayer && graphicsLayer->exportID())
-            return true;
-    }
-#else
-    UNUSED_PARAM(owningLayer);
-#endif
-    return false;
-}
-#endif
 
 // This can only update things that don't require up-to-date layout.
 void RenderLayerBacking::updateConfigurationAfterStyleChange()

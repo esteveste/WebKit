@@ -1026,10 +1026,30 @@ void GraphicsLayerCoordinated::clampToSizeIfRectIsInfinite(FloatRect& rect, cons
     }
 }
 
+// Bruma (webkit-layers, #77): whether it is an exported layer or inside one.
+bool GraphicsLayerCoordinated::isInExport() const
+{
+    for (const GraphicsLayer* layer = this; layer; layer = layer->parent()) {
+        if (downcast<GraphicsLayerCoordinated>(*layer).m_exportID)
+            return true;
+    }
+    return false;
+}
+
 void GraphicsLayerCoordinated::updateVisibleRect(const FloatRect& rect)
 {
     assertIsHeld(m_platformLayer->lock());
     m_platformLayer->setVisibleRect(rect);
+
+    // Bruma (webkit-layers, #77): the embedder draws an exported subtree
+    // where it places it, which can be where the page does not show it yet
+    // (a move grab, before the page paints the window there), as a
+    // compositor-driven transform does: its tiles cover all of it, not what
+    // the page's visible rect shows.
+    if (isInExport()) {
+        m_platformLayer->setTransformedVisibleRect(IntRect(IntPoint(), expandedIntSize(m_size)));
+        return;
+    }
 
     // Non-invertible layers are not visible.
     if (!m_layerTransform.cachedInverse) {

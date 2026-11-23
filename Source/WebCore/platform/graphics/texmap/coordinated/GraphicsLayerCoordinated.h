@@ -214,6 +214,7 @@ private:
     bool needsCommit(CommitState&) const;
     void recursiveCommitChanges(CommitState&, float pageScaleFactor = 1, const FloatPoint& positionRelativeToBase = FloatPoint(), bool affectedByPageScale = false);
 
+    bool isInExport() const;
     bool updateBackingStoresIfNeeded();
     bool updateBackingStoreIfNeeded();
     std::optional<FloatRect> exportHoleRect() const; // Bruma (webkit-layers E1-H)
