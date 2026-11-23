@@ -143,13 +143,21 @@ public:
         TransformationMatrix toPixels;
         // Its opacity and its ancestors', multiplied.
         float opacity { 1 };
-        // What clips it: a rect in the page's device pixels, and one rounded
-        // rect in its pixels.
+        // What clips it from outside what the embedder may move on its own (a
+        // move grab: an export, and the holes in it, or a hole in none): a
+        // rect in the page's device pixels, and one rounded rect in its
+        // pixels. These stay where they are on the page when it is moved.
         std::optional<FloatRect> clip;
         std::optional<FloatRoundedRect> roundedClip;
         // And paths in its pixels, each with its fill type: it is clipped to
         // their intersection (an empty one clips it all away).
         Vector<SkPath> clipPaths;
+        // Hole: what clips it from inside what is moved with it (its export's
+        // clips of their children down to it, its own clip-path and its
+        // content's clip), one rounded rect and paths in its pixels. These
+        // move with it.
+        std::optional<FloatRoundedRect> innerRoundedClip;
+        Vector<SkPath> innerClipPaths;
         OptionSet<Unrepresented> unrepresented;
         // Contents: its element's border box (empty: not a box). Hole: where
         // the content goes.

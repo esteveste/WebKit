@@ -1734,11 +1734,14 @@ static std::optional<FloatRoundedRect> roundedRectOfPath(const SkPath& path, con
 // What applies to a layer from its ancestors, down the walk: their opacity,
 // what clips it (each clip, rounded rect or path, in its layer's space, with
 // that space's matrix to the page), whether a mask image or a filter
-// applies, and the export it is in.
+// applies, and the export it is in. Its clips from outside what the embedder
+// moves (an export or a hole), and from inside it (`inner`).
 struct SkiaCompositingLayer::ExportAncestry {
     float opacity { 1 };
     ExportClips clips;
     ExportClipPaths clipPaths;
+    ExportClips innerClips;
+    ExportClipPaths innerClipPaths;
     bool masked { false };
     bool filtered { false };
     SkiaCompositingLayer* inExport { nullptr };
@@ -1828,24 +1831,20 @@ static std::optional<FloatRoundedRect> intersectRounded(const FloatRoundedRect& 
     return candidate;
 }
 
-// Its pixels to the page (`combined` from its local space, so times the
-// inverse of the device scale), and the clips of `ancestry` resolved for it:
-// a plain clip that stays a rect on screen goes to the page's clip; one that is
-// a rect in its pixels (rounded or not) to its one rounded clip; any other,
-// and every clip path, to its clip paths, in its pixels. Only a clip under a
-// projection it does not share is unrepresented.
-static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, const TransformationMatrix& combined, float deviceScale, const SkiaCompositingLayer::ExportClips& clips, const SkiaCompositingLayer::ExportClipPaths& clipPaths)
+// Clips resolved for an entry (`toPixels` set): a plain clip that stays a rect
+// on screen goes to `pageClip` when there is one; one that is a rect in its
+// pixels (rounded or not) to its one rounded clip; any other, and every clip
+// path, to its clip paths, in its pixels. Only a clip under a projection it
+// does not share is unrepresented.
+static void resolveExportedClips(SkiaCompositingLayer::Exported& entry, const SkiaCompositingLayer::ExportClips& clips, const SkiaCompositingLayer::ExportClipPaths& clipPaths, std::optional<FloatRect>* pageClip, std::optional<FloatRoundedRect>& roundedClip, Vector<SkPath>& paths)
 {
     using Unrepresented = SkiaCompositingLayer::Exported::Unrepresented;
-    entry.transform = onPlane(combined);
-    entry.transform.scale(1 / deviceScale);
-    entry.toPixels = entry.transform.inverse().value_or(TransformationMatrix().scale(0));
     auto addPath = [&](const SkPath& path, const TransformationMatrix& toEntry) {
         if (!isAffine(toEntry)) {
             entry.unrepresented.add(Unrepresented::Clip);
             return;
         }
-        entry.clipPaths.append(path.makeTransform(SkM44(toEntry).asM33()));
+        paths.append(path.makeTransform(SkM44(toEntry).asM33()));
     };
     for (const auto& [path, clipMatrix] : clipPaths) {
         auto toEntry = entry.toPixels;
@@ -1854,9 +1853,9 @@ static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, con
     }
     for (const auto& [rect, clipMatrix] : clips) {
         const auto matrix = onPlane(clipMatrix);
-        if (!rect.hasNonZeroRadii() && isAxisAligned(matrix)) {
+        if (pageClip && !rect.hasNonZeroRadii() && isAxisAligned(matrix)) {
             auto onPage = matrix.mapRect(rect.rect());
-            entry.clip = entry.clip ? intersection(*entry.clip, onPage) : onPage;
+            *pageClip = *pageClip ? intersection(**pageClip, onPage) : onPage;
             continue;
         }
         auto toEntry = entry.toPixels;
@@ -1867,15 +1866,27 @@ static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, con
             continue;
         }
         auto mapped = mapAxisAligned(toEntry, rect);
-        if (!entry.roundedClip) {
-            entry.roundedClip = mapped;
+        if (!roundedClip) {
+            roundedClip = mapped;
             continue;
         }
-        if (auto both = intersectRounded(*entry.roundedClip, mapped))
-            entry.roundedClip = *both;
+        if (auto both = intersectRounded(*roundedClip, mapped))
+            roundedClip = *both;
         else
-            entry.clipPaths.append(SkPath::RRect(SkRRect(mapped)));
+            paths.append(SkPath::RRect(SkRRect(mapped)));
     }
+}
+
+// Its pixels to the page (`combined` from its local space, so times the
+// inverse of the device scale), and the clips from outside what the embedder
+// moves (`clips`, `clipPaths`) resolved for it: on the page where they stay
+// rects there.
+static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, const TransformationMatrix& combined, float deviceScale, const SkiaCompositingLayer::ExportClips& clips, const SkiaCompositingLayer::ExportClipPaths& clipPaths)
+{
+    entry.transform = onPlane(combined);
+    entry.transform.scale(1 / deviceScale);
+    entry.toPixels = entry.transform.inverse().value_or(TransformationMatrix().scale(0));
+    resolveExportedClips(entry, clips, clipPaths, &entry.clip, entry.roundedClip, entry.clipPaths);
 }
 
 void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const ExportAncestry& ancestry, float deviceScale)
@@ -1888,11 +1899,16 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // as a clip, any other shape as a path, with the mask layer's matrix. A
     // mask image (mask-image, clip-path: url()) is a raster the table cannot
     // say.
+    // Inside what the embedder moves (an export, a hole), and on it, a clip
+    // moves with it: an inner one.
+    const bool moved = ancestry.inExport || m_exportID || m_exportHoleID;
+    auto& clipsHere = moved ? own.innerClips : own.clips;
+    auto& clipPathsHere = moved ? own.innerClipPaths : own.clipPaths;
     if (m_mask && m_mask->m_clipPath) {
         if (auto rect = roundedRectOfPath(*m_mask->m_clipPath, m_mask->m_clipShape))
-            own.clips.append({ *rect, m_mask->m_transforms.combined });
+            clipsHere.append({ *rect, m_mask->m_transforms.combined });
         else
-            own.clipPaths.append({ *m_mask->m_clipPath, m_mask->m_transforms.combined });
+            clipPathsHere.append({ *m_mask->m_clipPath, m_mask->m_transforms.combined });
     } else if (m_mask)
         own.masked = true;
     own.filtered |= !!filter();
@@ -1903,11 +1919,14 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         hole.id = m_exportHoleID;
         hole.layer = this;
         hole.opacity = m_visible ? own.opacity : 0;
-        // Its own clip-path too: the window is the hole's content.
-        auto clips = own.clips;
+        // The clips from outside what is moved with it, and from inside (its
+        // own clip-path and its content's clip too: the window is the
+        // hole's content).
+        resolveExportedProperties(hole, m_transforms.combined, deviceScale, own.clips, own.clipPaths);
+        auto inner = own.innerClips;
         if (!m_exportHoleClip.rect().isEmpty())
-            clips.append({ m_exportHoleClip, m_transforms.combined });
-        resolveExportedProperties(hole, m_transforms.combined, deviceScale, clips, own.clipPaths);
+            inner.append({ m_exportHoleClip, m_transforms.combined });
+        resolveExportedClips(hole, inner, own.innerClipPaths, nullptr, hole.innerRoundedClip, hole.innerClipPaths);
         hole.rect = FloatRect(m_exportHoleContents.x() * deviceScale, m_exportHoleContents.y() * deviceScale, m_exportHoleContents.width() * deviceScale, m_exportHoleContents.height() * deviceScale);
         // What of the content shows: its rect inside its clip (a replaced
         // element's content larger than its box is clipped to it), which
@@ -1929,13 +1948,14 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
 
     // Its clip of its children, as paintSelfAndChildren() applies it.
     ExportAncestry forChildren = own;
+    auto& childClips = moved ? forChildren.innerClips : forChildren.clips;
     const bool contentsRectClipsDescendants = !m_preserves3D && m_contentsRectClipsDescendants && (m_contentsClippingRect.hasNonZeroRadii() || !m_contentsClippingRect.rect().contains(m_contentsRect));
     if (contentsRectClipsDescendants)
-        forChildren.clips.append({ m_contentsClippingRect, m_transforms.combined });
+        childClips.append({ m_contentsClippingRect, m_transforms.combined });
     else if (!m_preserves3D && m_masksToBounds) {
         auto matrix = m_transforms.combined;
         matrix.translate(m_boundsOrigin.x(), m_boundsOrigin.y());
-        forChildren.clips.append({ FloatRoundedRect(m_rect), matrix });
+        childClips.append({ FloatRoundedRect(m_rect), matrix });
     }
 
     if (!m_exportID || ancestry.inExport) {
