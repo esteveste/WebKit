@@ -58,6 +58,7 @@ struct ExportedLayerPath {
 struct ExportedLayer {
     uint64_t id { 0 };
     bool isHole { false }; // a place for the embedder's content; else contents painted apart
+    bool isOverlay { false }; // contents exported because it paints after a hole (no mark)
     WebCore::TransformationMatrix transform; // its pixels to the page's device pixels
     float opacity { 1 }; // its own and its ancestors', multiplied
     // What clips it from outside what the embedder may move (it stays on the page).

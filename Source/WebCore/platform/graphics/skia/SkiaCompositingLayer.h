@@ -120,7 +120,9 @@ public:
     // On the root: whether exported layers are kept out of the tree's walk.
     // Off, they are painted in place, as with a stock WebKit.
     void setExportsEnabled(bool enabled) { m_exportsEnabled = enabled; }
-    uint64_t exportID() const { return m_exportID; }
+    // The id it is exported with this paint: the page's mark, else the one
+    // the table gave it as an overlay (step 4), else 0.
+    uint64_t exportID() const { return m_exportID ? m_exportID : (m_autoExported ? m_autoExportID : 0); }
     // An entry of the layer table. Each has its own pixel space, the layer's
     // local space times the device scale; every rect of it is in that space.
     struct Exported {
@@ -132,9 +134,15 @@ public:
             Mask = 1 << 1, // a mask image (mask-image, clip-path: url())
             Filter = 1 << 2, // an ancestor's filter
             Hole = 1 << 3, // a hole its export's parts cannot be cut around
+            Backdrop = 1 << 4, // a backdrop-filter in it, painted with only its own pixels behind
+            Order = 1 << 5, // content painted above it (or depth-sorted with it) that the table puts below
         };
         Kind kind { Kind::Contents };
         uint64_t id { 0 };
+        // Contents (step 4): exported by the table, not by a mark, because it
+        // paints after a hole (above a window): an overlay, linked to no
+        // window, drawn where it is in the table.
+        bool overlay { false };
         RefPtr<SkiaCompositingLayer> layer;
         // From its pixels to the page's device pixels, at this paint's time.
         TransformationMatrix transform;
@@ -231,7 +239,11 @@ public:
 
 private:
     struct ExportAncestry;
-    void collectExported(Vector<Exported>&, const ExportAncestry&, float deviceScale);
+    struct ExportWalk;
+    void collectExported(Vector<Exported>&, const ExportAncestry&, ExportWalk&, float deviceScale);
+    bool hasExportInSubtree() const;
+    void clearAutoExports();
+    bool hasBackdropInSubtree() const;
     IntRect exportedBounds(const TransformationMatrix& toPixels);
     Vector<IntRect, 4> exportedParts(const IntRect& bounds, const std::optional<FloatRect>& hole);
     std::optional<Damage> exportedDamage(const IntRect& bounds, const TransformationMatrix& toPixels);
@@ -468,6 +480,8 @@ private:
     FloatRoundedRect m_contentsClippingRect;
     float m_opacity { 1 };
     uint64_t m_exportID { 0 };
+    uint64_t m_autoExportID { 0 }; // Bruma (webkit-layers step 4): its id as an overlay, kept once given
+    bool m_autoExported { false }; // exported as an overlay by this paint's table
     uint64_t m_exportHoleID { 0 }; // Bruma (webkit-layers step 2)
     FloatRect m_exportHoleContents;
     FloatRoundedRect m_exportHoleClip;

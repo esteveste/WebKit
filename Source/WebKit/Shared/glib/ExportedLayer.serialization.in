@@ -44,6 +44,7 @@ header: "ExportedLayer.h"
 [CustomHeader] struct WebKit::ExportedLayer {
     uint64_t id;
     bool isHole;
+    bool isOverlay;
     WebCore::TransformationMatrix transform;
     float opacity;
     std::optional<WebCore::FloatRect> clip;

@@ -44,6 +44,11 @@ G_BEGIN_DECLS
  *   clip-path that is a url())
  * @WPE_BUFFER_LAYER_UNREPRESENTED_FILTER: a filter of an ancestor (or, for a hole, its own)
  * @WPE_BUFFER_LAYER_UNREPRESENTED_HOLE: a hole the layer's parts could not be cut around
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP: a backdrop-filter in an overlay,
+ *   painted with only the overlay's own pixels behind it
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_ORDER: content the page paints above the
+ *   layer (or sorts with it in a 3D rendering context) that the table's order
+ *   puts below it
  *
  * What applies to a #WPEBufferLayer that its fields cannot say.
  */
@@ -51,7 +56,9 @@ typedef enum {
     WPE_BUFFER_LAYER_UNREPRESENTED_CLIP = 1 << 0,
     WPE_BUFFER_LAYER_UNREPRESENTED_MASK = 1 << 1,
     WPE_BUFFER_LAYER_UNREPRESENTED_FILTER = 1 << 2,
-    WPE_BUFFER_LAYER_UNREPRESENTED_HOLE = 1 << 3
+    WPE_BUFFER_LAYER_UNREPRESENTED_HOLE = 1 << 3,
+    WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP = 1 << 4,
+    WPE_BUFFER_LAYER_UNREPRESENTED_ORDER = 1 << 5
 } WPEBufferLayerUnrepresented;
 
 /**
@@ -112,6 +119,11 @@ typedef struct {
  * @is_hole: whether it is a place for content the embedder draws (an element
  *   marked data-wpe-export-hole) rather than contents the page painted apart
  *   (data-wpe-export)
+ * @is_overlay: for contents, whether the page painted it apart because it
+ *   paints after a hole (above that window) rather than for a mark: a
+ *   composited layer outside every export, drawn where it is in the order of
+ *   the layers and linked to nothing; its @id is the table's, kept while it
+ *   stays one
  * @transform: from the layer's pixels (its local space times the device
  *   scale) to the buffer's, in the order of CSS matrix3d(): a point (x, y)
  *   maps to ((x·m[0] + y·m[4] + m[12]) / w, (x·m[1] + y·m[5] + m[13]) / w),
@@ -161,6 +173,7 @@ typedef struct {
 typedef struct {
     guint64 id;
     gboolean is_hole;
+    gboolean is_overlay;
     double transform[16];
     float opacity;
     gboolean has_clip;

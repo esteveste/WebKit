@@ -1631,7 +1631,7 @@ void SkiaCompositingLayer::recursivePaint(SkCanvas& canvas, PaintContext& contex
     if (context.skipAfterBackdrop)
         return;
     // Bruma (webkit-layers E1): an exported layer is painted only by its own walk.
-    if (m_exportID && context.skipExported && context.exportRoot != this)
+    if (exportID() && context.skipExported && context.exportRoot != this)
         return;
     if (!isVisible())
         return;
@@ -1747,11 +1747,60 @@ struct SkiaCompositingLayer::ExportAncestry {
     SkiaCompositingLayer* inExport { nullptr };
 };
 
+// Bruma (webkit-layers step 4): what the walk has met so far, in paint order.
+// A composited layer outside every export that paints after a hole paints
+// above that window: the table exports it as an overlay, so the embedder
+// stacks it there, wherever it moves the window. WebKit's overlap map
+// already gives a layer to what paints after a composited layer and
+// overlaps it (`IndirectCompositingReason::Overlap`), and content with no
+// layer cannot paint above a layered element of its stacking context, so the
+// composited layers painted after a hole are all that can be above it.
+struct SkiaCompositingLayer::ExportWalk {
+    bool afterHole { false };
+    // A layer painted after a hole, with content of its own, that holds
+    // holes too (so it cannot be exported whole): its content is above the
+    // earlier window and stays in the page, below it. The next hole says so.
+    bool orderLost { false };
+};
+
 void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, float deviceScale)
 {
     m_exportPlanTime = MonotonicTime::now();
     computeTransformsAndAnimations({ }, { }, *m_exportPlanTime);
-    collectExported(exported, { }, deviceScale);
+    ExportWalk walk;
+    collectExported(exported, { }, walk, deviceScale);
+}
+
+// Whether it or a layer of its subtree is marked as an export or a hole.
+bool SkiaCompositingLayer::hasExportInSubtree() const
+{
+    if (m_exportID || m_exportHoleID)
+        return true;
+    for (const auto& child : m_children) {
+        if (child->hasExportInSubtree())
+            return true;
+    }
+    return false;
+}
+
+// Its subtree exported whole as one overlay: none of it is another.
+void SkiaCompositingLayer::clearAutoExports()
+{
+    for (auto& child : m_children) {
+        child->m_autoExported = false;
+        child->clearAutoExports();
+    }
+}
+
+bool SkiaCompositingLayer::hasBackdropInSubtree() const
+{
+    if (m_backdrop.filter)
+        return true;
+    for (const auto& child : m_children) {
+        if (child->hasBackdropInSubtree())
+            return true;
+    }
+    return false;
 }
 
 // Whether `p` is inside rounded rect `r`, to within `slack` pixels.
@@ -1889,9 +1938,22 @@ static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, con
     resolveExportedClips(entry, clips, clipPaths, &entry.clip, entry.roundedClip, entry.clipPaths);
 }
 
-void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const ExportAncestry& ancestry, float deviceScale)
+void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const ExportAncestry& ancestry, ExportWalk& walk, float deviceScale)
 {
     using Unrepresented = Exported::Unrepresented;
+    // Step 4: painted after a hole, outside every export, with no export or
+    // hole in it: an overlay, exported whole (as a mark would).
+    m_autoExported = false;
+    const bool automatic = walk.afterHole && !ancestry.inExport && isVisible() && !hasExportInSubtree();
+    if (automatic) {
+        static std::atomic<uint64_t> s_lastAutoExportID { 0 };
+        if (!m_autoExportID)
+            m_autoExportID = (uint64_t(1) << 63) | ++s_lastAutoExportID;
+        m_autoExported = true;
+        clearAutoExports();
+    } else if (walk.afterHole && !ancestry.inExport && !m_exportID && !m_exportHoleID && hasVisualContent())
+        walk.orderLost = true;
+    const bool exportsHere = m_exportID || automatic;
     // What this layer adds for itself and its subtree.
     ExportAncestry own = ancestry;
     own.opacity *= opacity();
@@ -1901,7 +1963,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // say.
     // Inside what the embedder moves (an export, a hole), and on it, a clip
     // moves with it: an inner one.
-    const bool moved = ancestry.inExport || m_exportID || m_exportHoleID;
+    const bool moved = ancestry.inExport || exportsHere || m_exportHoleID;
     auto& clipsHere = moved ? own.innerClips : own.clips;
     auto& clipPathsHere = moved ? own.innerClipPaths : own.clipPaths;
     if (m_mask && m_mask->m_clipPath) {
@@ -1943,7 +2005,10 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             hole.unrepresented.add(Unrepresented::Mask);
         if (own.filtered)
             hole.unrepresented.add(Unrepresented::Filter);
+        if (std::exchange(walk.orderLost, false))
+            hole.unrepresented.add(Unrepresented::Order);
         exported.append(WTF::move(hole));
+        walk.afterHole = true;
     }
 
     // Its clip of its children, as paintSelfAndChildren() applies it.
@@ -1958,9 +2023,9 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         childClips.append({ FloatRoundedRect(m_rect), matrix });
     }
 
-    if (!m_exportID || ancestry.inExport) {
+    if (!exportsHere || ancestry.inExport) {
         for (auto& child : m_children)
-            child->collectExported(exported, forChildren, deviceScale);
+            child->collectExported(exported, forChildren, walk, deviceScale);
         return;
     }
 
@@ -1969,7 +2034,8 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // table's. Its holes follow it in the table.
     Exported entry;
     entry.kind = Exported::Kind::Contents;
-    entry.id = m_exportID;
+    entry.id = exportID();
+    entry.overlay = automatic;
     entry.layer = this;
     entry.opacity = m_visible ? own.opacity : 0;
     resolveExportedProperties(entry, m_transforms.combined, deviceScale, ancestry.clips, ancestry.clipPaths);
@@ -1983,7 +2049,15 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     Vector<Exported> holes;
     forChildren.inExport = this;
     for (auto& child : m_children)
-        child->collectExported(holes, forChildren, deviceScale);
+        child->collectExported(holes, forChildren, walk, deviceScale);
+    // An overlay painted alone: a backdrop-filter in it sees only its own
+    // pixels (step 5 draws it from the screen), and a 3D rendering context
+    // an ancestor establishes, which it shares with the page, is no longer
+    // sorted with it (one it establishes itself is painted whole).
+    if (automatic && hasBackdropInSubtree())
+        entry.unrepresented.add(Unrepresented::Backdrop);
+    if (automatic && m_parent && m_parent->m_preserves3D)
+        entry.unrepresented.add(Unrepresented::Order);
 
     // E1-H: the parts are cut around its first hole, in its pixels, when the
     // hole is on its axes there (only moved or scaled inside it).
@@ -2000,11 +2074,17 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         break;
     }
     entry.bounds = exportedBounds(entry.toPixels);
-    entry.parts = exportedParts(entry.bounds, cut);
-    entry.damage = exportedDamage(entry.bounds, entry.toPixels);
     Region input;
     collectExportInput(input, entry.toPixels);
     entry.input = input.rects();
+    // An overlay that paints nothing and takes no pointer (an empty layer)
+    // is left to the page, where it paints nothing either.
+    if (automatic && entry.bounds.isEmpty() && entry.input.isEmpty()) {
+        m_autoExported = false;
+        return;
+    }
+    entry.parts = exportedParts(entry.bounds, cut);
+    entry.damage = exportedDamage(entry.bounds, entry.toPixels);
     exported.append(WTF::move(entry));
     exported.appendVector(WTF::move(holes));
 }

@@ -2289,6 +2289,18 @@ bool RenderLayerBacking::maintainsEventRegion() const
     if (isInExport(m_owningLayer))
         return true;
 
+    // Bruma (webkit-layers step 4): any composited layer can be an overlay,
+    // exported because it paints after a window's hole, and the embedder
+    // hit-tests it by where it takes the pointer, so every layer keeps it
+    // while the page's layers are exported (WEBKIT_EXPORT_LAYERS, read once
+    // per process, as the compositor reads it).
+    static const bool exportsEnabled = [] {
+        const char* value = getenv("WEBKIT_EXPORT_LAYERS");
+        return value && *value && *value != '0';
+    }();
+    if (exportsEnabled)
+        return true;
+
     if (renderer().view().needsEventRegionUpdateForNonCompositedFrame())
         return true;
 
