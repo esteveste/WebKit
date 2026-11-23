@@ -1321,6 +1321,12 @@ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState, 
     if (!needsCommit(commitState))
         return;
 
+    // A view transition suppresses rendering while its update callback runs:
+    // this subtree's changes wait, and what was committed stays on screen, as
+    // in RemoteLayerTree (PlatformCALayerRemote::recursiveBuildTransaction).
+    if (renderingIsSuppressedIncludingDescendants())
+        return;
+
     CommitState childCommitState = commitState;
     if (!childCommitState.ancestorHadChanges)
         childCommitState.ancestorHadChanges = !m_pendingChanges.isEmpty();
@@ -1366,6 +1372,9 @@ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState, 
 
 bool GraphicsLayerCoordinated::updateBackingStoresIfNeeded()
 {
+    if (renderingIsSuppressedIncludingDescendants())
+        return false;
+
     bool hasPendingTilesCreation = false;
     if (auto maskLayer = downcast<GraphicsLayerCoordinated>(m_maskLayer))
         hasPendingTilesCreation |= maskLayer->updateBackingStoreIfNeeded();
