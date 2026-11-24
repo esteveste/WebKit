@@ -1757,10 +1757,15 @@ struct SkiaCompositingLayer::ExportAncestry {
 // composited layers painted after a hole are all that can be above it.
 struct SkiaCompositingLayer::ExportWalk {
     bool afterHole { false };
-    // A layer painted after a hole, with content of its own, that holds
-    // holes too (so it cannot be exported whole): its content is above the
-    // earlier window and stays in the page, below it. The next hole says so.
+    // A layer painted after a hole, with content of its own over what an
+    // earlier hole shows, that holds holes too (so it cannot be exported
+    // whole): its content is above that window and stays in the page, below
+    // it. The next hole says so. Where it overlaps no earlier hole the order
+    // changes no pixel (a second screen's wallpaper beside the first's
+    // windows).
     bool orderLost { false };
+    // What each hole met shows on the page (its shown rect inside its clip).
+    Vector<FloatRect> holesShown;
 };
 
 void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, float deviceScale)
@@ -1951,8 +1956,13 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             m_autoExportID = (uint64_t(1) << 63) | ++s_lastAutoExportID;
         m_autoExported = true;
         clearAutoExports();
-    } else if (walk.afterHole && !ancestry.inExport && !m_exportID && !m_exportHoleID && hasVisualContent())
-        walk.orderLost = true;
+    } else if (walk.afterHole && !ancestry.inExport && !m_exportID && !m_exportHoleID && hasVisualContent()) {
+        auto onPage = m_transforms.combined.mapRect(paintedLayerRect());
+        for (const auto& [clip, matrix] : ancestry.clips)
+            onPage.intersect(matrix.mapRect(clip.rect()));
+        if (std::ranges::any_of(walk.holesShown, [&](const FloatRect& shown) { return shown.intersects(onPage); }))
+            walk.orderLost = true;
+    }
     const bool exportsHere = m_exportID || automatic;
     // What this layer adds for itself and its subtree.
     ExportAncestry own = ancestry;
@@ -2007,6 +2017,10 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             hole.unrepresented.add(Unrepresented::Filter);
         if (std::exchange(walk.orderLost, false))
             hole.unrepresented.add(Unrepresented::Order);
+        auto shownOnPage = hole.transform.mapRect(hole.shown);
+        if (hole.clip)
+            shownOnPage.intersect(*hole.clip);
+        walk.holesShown.append(shownOnPage);
         exported.append(WTF::move(hole));
         walk.afterHole = true;
     }
