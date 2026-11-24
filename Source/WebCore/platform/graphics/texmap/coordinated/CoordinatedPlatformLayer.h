@@ -157,6 +157,9 @@ public:
     // Bruma (webkit-layers E1-H): where an exported layer's window shows
     // through, in layer coordinates: neither tiled nor exported.
     void setExportHoleRect(const std::optional<FloatRect>& hole, const std::optional<FloatRect>& box);
+    // Step 5: a fixed background image the table carries, and (on an export)
+    // whether one in it is painted with its pixels.
+    void setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip, bool unhandled) WTF_REQUIRES_LOCK(m_lock);
     void setBlendMode(BlendMode) WTF_REQUIRES_LOCK(m_lock);
 
     void setContentsVisible(bool) WTF_REQUIRES_LOCK(m_lock);
@@ -324,6 +327,10 @@ private:
     std::optional<FloatSize> m_exportHoleNatural WTF_GUARDED_BY_LOCK(m_lock);
     std::optional<FloatRect> m_exportHoleRect WTF_GUARDED_BY_LOCK(m_lock);
     std::optional<FloatRect> m_exportBoxRect WTF_GUARDED_BY_LOCK(m_lock); // Bruma (webkit-layers X3)
+    std::optional<FloatRect> m_exportFixedImagePaint WTF_GUARDED_BY_LOCK(m_lock); // Bruma (webkit-layers step 5)
+    FloatRect m_exportFixedImageTile WTF_GUARDED_BY_LOCK(m_lock);
+    FloatRoundedRect m_exportFixedImageClip WTF_GUARDED_BY_LOCK(m_lock);
+    bool m_exportFixedUnhandled WTF_GUARDED_BY_LOCK(m_lock) { false };
     BlendMode m_blendMode WTF_GUARDED_BY_LOCK(m_lock) { BlendMode::Normal };
     bool m_contentsVisible WTF_GUARDED_BY_LOCK(m_lock) { true };
     bool m_contentsOpaque WTF_GUARDED_BY_LOCK(m_lock) { false };

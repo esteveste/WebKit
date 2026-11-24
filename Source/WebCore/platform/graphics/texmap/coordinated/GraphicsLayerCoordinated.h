@@ -61,6 +61,13 @@ public:
     void setExportBackdropID(uint64_t);
     void setExportHoleContents(const std::optional<FloatRect>&, const FloatRoundedRect&, const FloatSize& request, const std::optional<FloatSize>& natural);
     void setExportBox(const std::optional<FloatRect>&); // Bruma (webkit-layers X3)
+    // Step 5: its contents image is a background fixed to the page, which the
+    // table carries: the area its tiles cover and one tile, in CSS pixels of
+    // the page, and its clip in this layer's coordinates (none: not one).
+    void setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip);
+    bool hasExportFixedImage() const { return !!m_exportFixedImagePaint; }
+    // Step 5: on an export, a fixed background in it painted with its pixels.
+    void setExportFixedUnhandled(bool);
 
 private:
     bool isGraphicsLayerCoordinated() const override { return true; }
@@ -229,6 +236,10 @@ private:
     FloatSize m_exportHoleRequest;
     std::optional<FloatSize> m_exportHoleNatural;
     std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)
+    std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
+    FloatRect m_exportFixedImageTile;
+    FloatRoundedRect m_exportFixedImageClip;
+    bool m_exportFixedUnhandled { false };
     EnumSet<Change> m_pendingChanges;
     bool m_hasDescendantsWithPendingChanges { false };
     bool m_hasDescendantsWithPendingTilesCreation { false };

@@ -323,6 +323,26 @@ void GraphicsLayerCoordinated::setExportBox(const std::optional<FloatRect>& box)
     noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
 }
 
+// Bruma (webkit-layers step 5): a fixed background image the table carries
+// (set by RenderLayerBacking with its contents).
+void GraphicsLayerCoordinated::setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip)
+{
+    if (m_exportFixedImagePaint == paint && (!paint || (m_exportFixedImageTile == tile && m_exportFixedImageClip == clip)))
+        return;
+    m_exportFixedImagePaint = paint;
+    m_exportFixedImageTile = tile;
+    m_exportFixedImageClip = clip;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
+void GraphicsLayerCoordinated::setExportFixedUnhandled(bool unhandled)
+{
+    if (m_exportFixedUnhandled == unhandled)
+        return;
+    m_exportFixedUnhandled = unhandled;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
 // Bruma (webkit-layers E1-H): the content rect of the first descendant that
 // is a hole, in this layer's coordinates, through layers that only
 // translate, for the tiles to be laid out around it. None when it is
@@ -1211,8 +1231,10 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
     if (m_pendingChanges.contains(Change::Opacity))
         m_platformLayer->setOpacity(m_opacity);
 
-    if (m_pendingChanges.contains(Change::Export))
+    if (m_pendingChanges.contains(Change::Export)) {
         m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural, m_exportBackdropID);
+        m_platformLayer->setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, m_exportFixedUnhandled);
+    }
 
     if (m_pendingChanges.contains(Change::BlendMode))
         m_platformLayer->setBlendMode(m_blendMode);

@@ -782,7 +782,8 @@ void SkiaCompositingLayer::paintContents(SkCanvas& canvas, PaintContext& context
         SkPaint paint = setupPaint();
         paint.setColor(SkColor(m_contentsSolidColor.colorWithAlphaMultipliedBy(context.opacity)));
         drawRectRestricted(canvas, context.damageRegionOrNull(), SkRect(m_contentsRect), paint);
-    } else if (m_contentsBuffer || m_imageBackingStore) {
+    } else if ((m_contentsBuffer || m_imageBackingStore) && !m_exportFixedImageExported) {
+        // (Bruma, webkit-layers step 5: a fixed background the table carries is the embedder's.)
         bool shouldPaintNow = [&] {
             if (m_contentsClippingRect.hasNonZeroRadii())
                 return true;
@@ -1760,18 +1761,22 @@ struct SkiaCompositingLayer::ExportAncestry {
     TransformationMatrix exportToPixels;
     const ExportSegments* exportSegments { nullptr };
     Vector<std::optional<Exported::Backdrop>>* exportGlass { nullptr };
+    Vector<std::optional<Exported::FixedImage>>* exportImages { nullptr };
 };
 
 // Step 5: an export's subtree in paint order, split at each backdrop-filter
 // in it that reads past it (no backdrop root between them: what is behind it
-// is on the screen, where the embedder draws). Painted apart, each segment
+// is on the screen, where the embedder draws), and at each background fixed
+// to the page (the embedder draws it where it stays on the screen while it
+// moves the export). Painted apart, each segment
 // is what the page paints between two such glasses, so the embedder draws
 // each glass from what is behind on the screen, between the segments, as a
 // display compositor draws a backdrop-filter's quad (Chromium's viz) or Core
 // Animation a backdrop layer: in order, from what its target already holds.
 struct SkiaCompositingLayer::ExportSegments {
     unsigned last { 0 };
-    // The layer that starts each segment after the first.
+    // The layer that starts each segment after the first (its glass, or
+    // its fixed background).
     Vector<SkiaCompositingLayer*> glass;
     // A layer split between segments that does more than move and clip its
     // subtree (a group effect, a reflection, a 3D rendering context): its
@@ -1785,7 +1790,8 @@ struct SkiaCompositingLayer::ExportSegments {
 // reads only the export's pixels and WebKit paints it.
 void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, bool contained, bool isRoot)
 {
-    if (!isRoot && m_backdrop.filter && !contained) {
+    m_exportStartsGlass = !isRoot && m_backdrop.filter && !contained;
+    if (!isRoot && (m_exportStartsGlass || m_exportFixedImagePaint)) {
         segments.glass.append(this);
         ++segments.last;
     }
@@ -2011,6 +2017,44 @@ static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, con
     resolveExportedClips(entry, clips, clipPaths, &entry.clip, entry.roundedClip, entry.clipPaths);
 }
 
+// Step 5: its fixed background image as the table carries it, `toExport`
+// from its local space to its export's pixels, inside the clips between them
+// (`innerClips`, each with its matrix to the page); none when the table
+// cannot say it (`unsaid`: what of its own it cannot; a map that turns or
+// stretches it, a clip that is not a rounded rect with it).
+std::optional<SkiaCompositingLayer::Exported::FixedImage> SkiaCompositingLayer::exportedFixedImage(const TransformationMatrix& toExport, const ExportClips& innerClips, const TransformationMatrix& exportToPixels, bool unsaid, float deviceScale) const
+{
+    if (!m_exportFixedImagePaint || !m_imageBackingStore || unsaid || !isAxisAligned(toExport))
+        return std::nullopt;
+    auto* buffer = m_imageBackingStore->buffer();
+    auto image = buffer ? buffer->skiaImage() : nullptr;
+    if (!image)
+        return std::nullopt;
+    auto clip = mapAxisAligned(toExport, m_exportFixedImageClip);
+    for (const auto& [rect, clipMatrix] : innerClips) {
+        auto clipToExport = exportToPixels;
+        clipToExport.multiply(onPlane(clipMatrix));
+        if (!isAxisAligned(clipToExport))
+            return std::nullopt;
+        auto both = intersectRounded(clip, mapAxisAligned(clipToExport, rect));
+        if (!both)
+            return std::nullopt;
+        clip = *both;
+    }
+    Exported::FixedImage fixed;
+    fixed.image = WTF::move(image);
+    fixed.paint = *m_exportFixedImagePaint;
+    fixed.paint.scale(deviceScale);
+    fixed.tile = m_exportFixedImageTile;
+    fixed.tile.scale(deviceScale);
+    fixed.clip = clip;
+    // No more of it than a tile on the page shows.
+    fixed.stored = IntSize(std::min<int>(fixed.image->width(), std::ceil(fixed.tile.width())), std::min<int>(fixed.image->height(), std::ceil(fixed.tile.height())));
+    if (fixed.stored.isEmpty())
+        return std::nullopt;
+    return fixed;
+}
+
 void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const ExportAncestry& ancestry, ExportWalk& walk, float deviceScale)
 {
     using Unrepresented = Exported::Unrepresented;
@@ -2018,6 +2062,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // hole in it: an overlay, exported whole (as a mark would).
     m_autoExported = false;
     m_backdrop.exported = false;
+    m_exportFixedImageExported = false;
     // Step 5: one with a backdrop-filter in it that reads past it is not
     // exported whole; its layers are candidates in turn, until that backdrop
     // is its overlay's own (what is behind an overlay is on the screen).
@@ -2067,6 +2112,18 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     if (ancestry.exportSegments && m_exportSegment && ancestry.exportSegments->glass[m_exportSegment - 1] == this) {
         auto& glass = (*ancestry.exportGlass)[m_exportSegment - 1];
         glass = std::nullopt;
+        auto toExport = ancestry.exportToPixels;
+        toExport.multiply(onPlane(m_transforms.combined));
+        // Its fixed background, under its pixels: the same limits as its
+        // glass but a clip that cuts it, which is its clip.
+        if (m_exportFixedImagePaint) {
+            auto& image = (*ancestry.exportImages)[m_exportSegment - 1];
+            image = exportedFixedImage(toExport, own.innerClips, ancestry.exportToPixels, opacity() != 1 || (m_mask && !m_mask->m_clipPath) || !own.innerClipPaths.isEmpty() || sharesAncestor3DRenderingContext(), deviceScale);
+            m_exportFixedImageExported = !!image;
+        }
+    }
+    if (m_exportStartsGlass && ancestry.exportSegments && m_exportSegment && ancestry.exportSegments->glass[m_exportSegment - 1] == this) {
+        auto& glass = (*ancestry.exportGlass)[m_exportSegment - 1];
         auto toExport = ancestry.exportToPixels;
         toExport.multiply(onPlane(m_transforms.combined));
         const auto unit = toExport.mapRect(FloatRect(0, 0, 1, 1));
@@ -2183,12 +2240,14 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     ExportSegments segments;
     assignExportSegments(segments, false, true);
     Vector<std::optional<Exported::Backdrop>> glass(segments.last);
+    Vector<std::optional<Exported::FixedImage>> images(segments.last);
 
     Vector<Exported> holes;
     forChildren.inExport = this;
     forChildren.exportToPixels = entry.toPixels;
     forChildren.exportSegments = &segments;
     forChildren.exportGlass = &glass;
+    forChildren.exportImages = &images;
     for (auto& child : m_children)
         child->collectExported(holes, forChildren, walk, deviceScale);
     // Step 5: its own backdrop-filter reads what is behind it on the
@@ -2212,6 +2271,16 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         } else
             entry.unrepresented.add(Unrepresented::Backdrop);
     }
+    // Step 5: its own fixed background, under its pixels; and one in it
+    // that is painted with them (RenderLayerBacking says so).
+    if (m_exportFixedImagePaint) {
+        entry.fixedImage = exportedFixedImage(TransformationMatrix().scale(deviceScale), { }, entry.toPixels, false, deviceScale);
+        m_exportFixedImageExported = !!entry.fixedImage;
+        if (!entry.fixedImage)
+            entry.unrepresented.add(Unrepresented::Fixed);
+    }
+    if (m_exportFixedUnhandled)
+        entry.unrepresented.add(Unrepresented::Fixed);
     if (segments.broken)
         entry.unrepresented.add(Unrepresented::Backdrop);
     if (automatic && sharesAncestor3DRenderingContext())
@@ -2265,10 +2334,15 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         next.clipPaths = entry.clipPaths;
         next.unrepresented = entry.unrepresented;
         next.rect = entry.rect;
+        auto* start = segments.glass[s - 1];
         if (glass[s - 1])
             next.backdrop = WTF::move(glass[s - 1]);
-        else
+        else if (start->m_exportStartsGlass)
             next.unrepresented.add(Unrepresented::Backdrop);
+        if (images[s - 1])
+            next.fixedImage = WTF::move(images[s - 1]);
+        else if (start->m_exportFixedImagePaint)
+            next.unrepresented.add(Unrepresented::Fixed);
         next.bounds = exportedBounds(next.toPixels, s);
         next.parts = exportedParts(next.bounds, cut);
         next.damage = exportedDamage(next.bounds, next.toPixels, s);

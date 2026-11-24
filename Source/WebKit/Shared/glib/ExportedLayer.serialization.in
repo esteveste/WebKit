@@ -57,6 +57,13 @@ header: "ExportedLayer.h"
     Vector<WebKit::ExportedLayerFilter> filters;
 }
 
+[CustomHeader] struct WebKit::ExportedLayerImage {
+    WebKit::ExportedLayerPart part;
+    WebCore::FloatRect paint;
+    WebCore::FloatRect tile;
+    WebCore::FloatRoundedRect clip;
+}
+
 [CustomHeader] struct WebKit::ExportedLayer {
     uint64_t id;
     bool isHole;
@@ -75,4 +82,5 @@ header: "ExportedLayer.h"
     Vector<WebKit::ExportedLayerPart> parts;
     Vector<WebCore::IntRect> input;
     std::optional<WebKit::ExportedLayerBackdrop> backdrop;
+    std::optional<WebKit::ExportedLayerImage> image;
 }

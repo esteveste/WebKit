@@ -3295,6 +3295,10 @@ bool RenderLayerCompositor::needsToBeComposited(const RenderLayer& layer, Requir
 // Note: this specifies whether the RL needs a compositing layer for intrinsic reasons.
 // Use needsToBeComposited() to determine if a RL actually needs a compositing layer.
 // FIXME: is clipsCompositingDescendants() an intrinsic reason?
+// Bruma (webkit-layers step 5): a fixed background in a marked export
+// (RenderLayerBacking.cpp).
+bool requiresCompositingForExportedFixedBackground(const RenderLayerModelObject&);
+
 bool RenderLayerCompositor::requiresCompositingLayer(const RenderLayer& layer, RequiresCompositingData& queryData) const
 {
     auto& renderer = rendererForCompositingTests(layer);
@@ -3319,7 +3323,8 @@ bool RenderLayerCompositor::requiresCompositingLayer(const RenderLayer& layer, R
         || requiresCompositingForFrame(renderer, queryData)
         || requiresCompositingForPlugin(renderer, queryData)
         || requiresCompositingForOverflowScrolling(*renderer.layer(), queryData)
-        || requiresCompositingForAnchorPositioning(*renderer.layer())) {
+        || requiresCompositingForAnchorPositioning(*renderer.layer())
+        || requiresCompositingForExportedFixedBackground(renderer)) {
         queryData.intrinsic = true;
         return true;
     }
@@ -3403,6 +3408,7 @@ bool RenderLayerCompositor::requiresOwnBackingStore(const RenderLayer& layer, co
         || requiresCompositingForPlugin(renderer, queryData)
         || requiresCompositingForOverflowScrolling(layer, queryData)
         || requiresCompositingForAnchorPositioning(layer)
+        || requiresCompositingForExportedFixedBackground(renderer)
         || needsContentsCompositingLayer(layer)
         || renderer.isTransparent()
         || renderer.hasMask()

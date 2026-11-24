@@ -74,6 +74,19 @@ struct ExportedLayerBackdrop {
     Vector<ExportedLayerFilter> filters;
 };
 
+// Bruma (webkit-layers step 5): a background fixed to the page that the
+// embedder draws under the entry's pixels (after its backdrop): its image
+// (part.rect: 0, 0 and the size it is stored at), drawn into `tile` and
+// repeated from it across `paint`, in the page's device pixels, where it
+// stays when the embedder moves the entry; clipped to `clip`, in the
+// entry's pixels, which moves with it.
+struct ExportedLayerImage {
+    ExportedLayerPart part;
+    WebCore::FloatRect paint;
+    WebCore::FloatRect tile;
+    WebCore::FloatRoundedRect clip;
+};
+
 struct ExportedLayer {
     uint64_t id { 0 };
     bool isHole { false }; // a place for the embedder's content; else contents painted apart
@@ -94,6 +107,7 @@ struct ExportedLayer {
     Vector<ExportedLayerPart> parts; // contents: its pixels in the buffer
     Vector<WebCore::IntRect> input; // contents: where it takes the pointer
     std::optional<ExportedLayerBackdrop> backdrop; // contents: its root's backdrop-filter
+    std::optional<ExportedLayerImage> image; // contents: a background fixed to the page that starts it
 };
 
 } // namespace WebKit

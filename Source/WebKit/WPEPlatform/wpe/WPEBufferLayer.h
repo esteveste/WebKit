@@ -55,6 +55,11 @@ G_BEGIN_DECLS
  *   puts below it
  * @WPE_BUFFER_LAYER_UNREPRESENTED_SIZE: parts of the layer not stored in the
  *   buffer, which would then be taller than the GPU's largest texture
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_FIXED: a background fixed to the page in it
+ *   (background-attachment: fixed) that its pixels hold where the page
+ *   painted it, so moving the layer on its own moves it along (one that is
+ *   not one bitmap image on a box that paints nothing else; one whose image
+ *   is wider than the buffer)
  *
  * What applies to a #WPEBufferLayer that its fields cannot say.
  */
@@ -65,7 +70,8 @@ typedef enum {
     WPE_BUFFER_LAYER_UNREPRESENTED_HOLE = 1 << 3,
     WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP = 1 << 4,
     WPE_BUFFER_LAYER_UNREPRESENTED_ORDER = 1 << 5,
-    WPE_BUFFER_LAYER_UNREPRESENTED_SIZE = 1 << 6
+    WPE_BUFFER_LAYER_UNREPRESENTED_SIZE = 1 << 6,
+    WPE_BUFFER_LAYER_UNREPRESENTED_FIXED = 1 << 7
 } WPEBufferLayerUnrepresented;
 
 /**
@@ -213,6 +219,21 @@ typedef struct {
  * @backdrop_radii: its corners' radii, as @rounded_clip_radii
  * @backdrop_filters: (array length=n_backdrop_filters): its filter chain
  * @n_backdrop_filters: the number of @backdrop_filters
+ * @has_image: for contents, whether a background fixed to the page starts it
+ *   (an element's background-attachment: fixed, on the export or in it), for
+ *   the embedder to draw under the layer's pixels (after its backdrop), with
+ *   the layer's opacity and clips: the picture in @image_part, drawn into
+ *   @image_tile and repeated from it across @image_rect, clipped to
+ *   @image_clip
+ * @image_part: its pixels in the buffer (its rect: 0, 0 and the size they
+ *   are stored at, the image's or a tile's if smaller)
+ * @image_rect: where its tiles are drawn, x, y, width, height in the
+ *   buffer's pixels: they stay there on the page when the embedder moves the
+ *   layer on its own
+ * @image_tile: one tile, x, y, width, height in the buffer's pixels
+ * @image_clip: its clip, x, y, width, height in the layer's pixels: it moves
+ *   with the layer
+ * @image_clip_radii: its corners' radii, as @rounded_clip_radii
  *
  * A layer of the frame a #WPEBuffer holds, painted apart or left for the
  * embedder, which composites it with these properties. Layers come in the
@@ -223,7 +244,8 @@ typedef struct {
  * several contents layers with its @id, in paint order, each holding what
  * the page paints from one such backdrop-filter to the next, the later ones
  * starting with it (@has_backdrop), so the embedder draws each from what is
- * behind it at that point. The holes in it come after the layer painted
+ * behind it at that point. It is split the same way at a background fixed to
+ * the page in it (@has_image). The holes in it come after the layer painted
  * before them.
  */
 typedef struct {
@@ -259,6 +281,12 @@ typedef struct {
     float backdrop_radii[8];
     const WPEBufferLayerFilter *backdrop_filters;
     guint n_backdrop_filters;
+    gboolean has_image;
+    WPEBufferLayerPart image_part;
+    float image_rect[4];
+    float image_tile[4];
+    float image_clip[4];
+    float image_clip_radii[8];
 } WPEBufferLayer;
 
 G_END_DECLS

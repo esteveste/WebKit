@@ -57,6 +57,7 @@
 #include "HTMLNames.h"
 #include "HTMLPlugInElement.h"
 #include "HTMLVideoElement.h"
+#include "ImageBuffer.h"
 #include "InspectorInstrumentation.h"
 #include "LayerAncestorClippingStack.h"
 #include "LocalFrame.h"
@@ -1041,6 +1042,164 @@ static bool isInExport(const RenderLayer& owningLayer)
     return false;
 }
 
+// Bruma (webkit-layers step 4): whether the page's layers are exported
+// (WEBKIT_EXPORT_LAYERS, read once per process, as the compositor reads it).
+static bool exportLayersEnabled()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("WEBKIT_EXPORT_LAYERS");
+        return value && *value && *value != '0';
+    }();
+    return enabled;
+}
+
+// Bruma (webkit-layers step 5): whether the element (or the one a
+// pseudo-element's box is generated for) is marked as an export
+// (data-wpe-export) or is inside one, by the DOM: a marked export is one the
+// embedder may move on its own (a window's frame in a move grab).
+static bool isInMarkedExport(const RenderElement& renderer)
+{
+    static MainThreadNeverDestroyed<const AtomString> exportAttribute("data-wpe-export"_s);
+    for (RefPtr element = renderer.element() ? renderer.element() : renderer.generatingElement(); element; element = element->parentElement()) {
+        if (element->hasAttribute(exportAttribute.get()))
+            return true;
+    }
+    return false;
+}
+
+// Bruma (webkit-layers step 5): a box in a marked export with a background
+// fixed to the viewport (background-attachment: fixed, not turned into
+// scroll by a transform) gets a layer of its own, so its background can be
+// the table's: the embedder moves the export on its own (a move grab, every
+// motion of it), and a fixed background must stay where it is on the screen
+// meanwhile, as an async-scrolled page keeps it (Firefox's fixed background
+// display items; WebKit keeps only the root's fixed background on a layer
+// of its own and repaints the others, which an embedder's move cannot wait
+// for). Declared where RenderLayerCompositor asks it.
+bool requiresCompositingForExportedFixedBackground(const RenderLayerModelObject& renderer)
+{
+    if (!exportLayersEnabled() || !is<RenderBox>(renderer) || renderer.isTransformed())
+        return false;
+    if (!Style::hasImageWithAttachment(renderer.style().backgroundLayers(), FillAttachment::FixedBackground))
+        return false;
+    return isInMarkedExport(renderer);
+}
+
+// Bruma (webkit-layers step 5): whether the box's background is an image
+// the table carries fixed to the page: layers of bitmaps or gradients, all
+// fixed and tiled alike, clipped to its border or padding box (rounded by
+// its corners: the image's clip), on
+// a box that paints nothing else of its own (no colour, border, outline,
+// shadow, filter or appearance). Its layer's contents are then that image,
+// as WebKit composites a background image directly, and the export is split
+// at it (SkiaCompositingLayer::assignExportSegments).
+static bool isExportedFixedBackgroundImage(const RenderElement& renderer)
+{
+    CheckedPtr box = dynamicDowncast<RenderBox>(renderer);
+    if (!box || !box->hasLayer() || !requiresCompositingForExportedFixedBackground(*box))
+        return false;
+    if (CheckedPtr layer = box->layer(); layer->hasTransformedAncestor())
+        return false;
+    const auto& style = renderer.style();
+    const auto& layers = style.backgroundLayers();
+    if (style.visitedDependentBackgroundColorApplyingColorFilter().isVisible())
+        return false;
+    if (style.border().hasVisibleBorder() || style.hasOutline() || style.hasUsedAppearance() || !style.boxShadow().isNone() || !style.filter().isNone())
+        return false;
+    if (!Style::imagesAreLoaded(layers, renderer))
+        return false;
+    // Its layers are one picture when each is an image (a bitmap or a
+    // gradient) fixed, clipped the same, blended normally and tiled the
+    // same: then what WebKit paints over each tile is the layers drawn
+    // over each other into it.
+    const auto& first = layers.usedFirst();
+    if (first.clip() != FillBox::BorderBox && first.clip() != FillBox::PaddingBox)
+        return false;
+    const auto zoom = style.usedZoomForLength();
+    const auto borderBox = box->borderBoxRect();
+    const auto firstGeometry = BackgroundPainter::calculateFillLayerImageGeometry(*box, box.get(), first, zoom, { }, borderBox);
+    for (auto& layer : layers.usedValues()) {
+        if (layer.attachment() != FillAttachment::FixedBackground || layer.clip() != first.clip() || layer.blendMode() != BlendMode::Normal)
+            return false;
+        RefPtr styleImage = layer.image().tryStyleImage();
+        if (!styleImage)
+            return false;
+        if (!styleImage->isGradientImage()) {
+            RefPtr image = styleImage->hasCachedImage() ? styleImage->cachedImage()->image() : nullptr;
+            if (!image || !image->isBitmapImage())
+                return false;
+        }
+        if (&layer == &first)
+            continue;
+        const auto geometry = BackgroundPainter::calculateFillLayerImageGeometry(*box, box.get(), layer, zoom, { }, borderBox);
+        if (geometry.destinationRect != firstGeometry.destinationRect || geometry.tileSize != firstGeometry.tileSize || geometry.phase != firstGeometry.phase || geometry.spaceSize != firstGeometry.spaceSize)
+            return false;
+    }
+    return true;
+}
+
+// Bruma (webkit-layers step 5): the picture of a fixed background the table
+// carries: one bitmap as it is; else its layers (gradients, bitmaps) drawn
+// bottom to top once at a tile's size in device pixels (what WebKit paints
+// of them), kept while a layer shows it and shared by the boxes whose
+// layers and tile are the same (every window's Mica: one picture, one
+// texture, one slot).
+static RefPtr<Image> exportedFixedBackgroundImage(const RenderElement& renderer, const FloatSize& tileSize, float deviceScaleFactor)
+{
+    const auto& layers = renderer.style().backgroundLayers();
+    Vector<Ref<Style::Image>> images;
+    for (auto& layer : layers.usedValues()) {
+        RefPtr styleImage = layer.image().tryStyleImage();
+        if (!styleImage)
+            return nullptr;
+        images.append(styleImage.releaseNonNull());
+    }
+    if (images.size() == 1 && !images[0]->isGradientImage())
+        return images[0]->hasCachedImage() ? RefPtr { images[0]->cachedImage()->image() } : nullptr;
+    const auto pixels = expandedIntSize(tileSize.scaled(deviceScaleFactor));
+    if (pixels.isEmpty())
+        return nullptr;
+    struct Drawn {
+        Vector<Ref<Style::Image>> layers;
+        FloatSize tile;
+        float scale;
+        Ref<NativeImage> image;
+    };
+    static MainThreadNeverDestroyed<Vector<Drawn>> drawn;
+    // Ones no layer shows any more go (a layer keeps the native image).
+    drawn.get().removeAllMatching([](const Drawn& entry) {
+        return entry.image->hasOneRef();
+    });
+    const auto same = [&](const Drawn& entry) {
+        if (entry.tile != tileSize || entry.scale != deviceScaleFactor || entry.layers.size() != images.size())
+            return false;
+        for (size_t i = 0; i < images.size(); ++i) {
+            if (!(entry.layers[i].get() == images[i].get()))
+                return false;
+        }
+        return true;
+    };
+    for (const auto& entry : drawn.get()) {
+        if (same(entry))
+            return BitmapImage::create(entry.image.copyRef());
+    }
+    RefPtr buffer = ImageBuffer::create(FloatSize(pixels), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8);
+    if (!buffer)
+        return nullptr;
+    // The first layer is the top one.
+    for (auto& styleImage : images | std::views::reverse) {
+        RefPtr image = styleImage->image(&renderer, tileSize, buffer->context());
+        if (!image)
+            return nullptr;
+        buffer->context().drawImage(*image, FloatRect({ }, FloatSize(pixels)));
+    }
+    RefPtr native = ImageBuffer::sinkIntoNativeImage(WTF::move(buffer));
+    if (!native)
+        return nullptr;
+    drawn.get().append({ WTF::move(images), tileSize, deviceScaleFactor, *native });
+    return BitmapImage::create(native.releaseNonNull());
+}
+
 bool RenderLayerBacking::shouldClipCompositedBounds() const
 {
 #if !PLATFORM(IOS_FAMILY)
@@ -2015,10 +2174,46 @@ void RenderLayerBacking::updateScrollOffset(ScrollOffset scrollOffset)
     ASSERT(m_scrolledContentsLayer->position().isZero());
 }
 
+// Bruma (webkit-layers step 5): on an export, whether a fixed background in
+// it is painted with its pixels (where the page painted it: moving the
+// export on its own moves it along), not carried by the table. Any box with
+// one is a slow-repaint object of the view.
+static void updateExportFixedUnhandled(const RenderLayerModelObject& renderer, GraphicsLayer* graphicsLayer)
+{
+#if USE(COORDINATED_GRAPHICS)
+    auto* layer = dynamicDowncast<GraphicsLayerCoordinated>(graphicsLayer);
+    if (!layer || !layer->exportID())
+        return;
+    bool unhandled = false;
+    if (auto* objects = renderer.view().frameView().slowRepaintObjects()) {
+        for (auto& object : *objects | dereferenceView) {
+            if (&object != &renderer && !object.isDescendantOf(&renderer))
+                continue;
+            // Under a transform, fixed is scroll: it moves with its box.
+            CheckedPtr enclosing = object.enclosingLayer();
+            if (object.isTransformed() || (enclosing && enclosing->hasTransformedAncestor()))
+                continue;
+            auto* model = dynamicDowncast<RenderLayerModelObject>(object);
+            auto* backing = model && model->hasLayer() ? model->layer()->backing() : nullptr;
+            auto* own = backing ? dynamicDowncast<GraphicsLayerCoordinated>(backing->graphicsLayer()) : nullptr;
+            if (!own || !own->hasExportFixedImage()) {
+                unhandled = true;
+                break;
+            }
+        }
+    }
+    layer->setExportFixedUnhandled(unhandled);
+#else
+    UNUSED_PARAM(renderer);
+    UNUSED_PARAM(graphicsLayer);
+#endif
+}
+
 void RenderLayerBacking::updateAfterDescendants()
 {
     // FIXME: this potentially duplicates work we did in updateConfiguration().
     PaintedContentsInfo contentsInfo(*this);
+    updateExportFixedUnhandled(renderer(), m_graphicsLayer.get()); // Bruma (webkit-layers step 5)
 
     if (!m_owningLayer.isRenderViewLayer()) {
         bool didUpdateContentsRect = false;
@@ -2298,13 +2493,8 @@ bool RenderLayerBacking::maintainsEventRegion() const
     // Bruma (webkit-layers step 4): any composited layer can be an overlay,
     // exported because it paints after a window's hole, and the embedder
     // hit-tests it by where it takes the pointer, so every layer keeps it
-    // while the page's layers are exported (WEBKIT_EXPORT_LAYERS, read once
-    // per process, as the compositor reads it).
-    static const bool exportsEnabled = [] {
-        const char* value = getenv("WEBKIT_EXPORT_LAYERS");
-        return value && *value && *value != '0';
-    }();
-    if (exportsEnabled)
+    // while the page's layers are exported.
+    if (exportLayersEnabled())
         return true;
 
     if (renderer().view().needsEventRegionUpdateForNonCompositedFrame())
@@ -3385,6 +3575,11 @@ static bool canDirectlyCompositeBackgroundBackgroundImage(const RenderElement& r
         return false;
 
     auto& backgroundLayers = style.backgroundLayers();
+    // Bruma (webkit-layers step 5): a fixed one the table carries (its
+    // layers drawn as one picture).
+    if (backgroundLayers.usedFirst().attachment() == FillAttachment::FixedBackground)
+        return isExportedFixedBackgroundImage(renderer);
+
     if (backgroundLayers.usedLength() > 1)
         return false;
 
@@ -3417,7 +3612,9 @@ static bool hasPaintedBoxDecorationsOrBackgroundImage(const RenderElement& rende
 {
     const Style::ComputedStyle& style = renderer.style();
 
-    if (hasVisibleBoxDecorations(style))
+    // Bruma (webkit-layers step 5): a fixed background image the table
+    // carries has no other decoration than its corners, which clip it.
+    if (hasVisibleBoxDecorations(style) && !isExportedFixedBackgroundImage(renderer))
         return true;
 
     if (!Style::hasImageInAnyLayer(style.backgroundLayers()))
@@ -3473,8 +3670,63 @@ void RenderLayerBacking::updateDirectlyCompositedBackgroundColor(PaintedContents
     didUpdateContentsRect = true;
 }
 
+// Bruma (webkit-layers step 5): a fixed background image the table carries,
+// as its layer's contents. Where it is drawn in the layer now (its contents
+// rect, tiles and clip, for WebKit's own paint), and for the table where it
+// stays on the page: its tiles and the area they cover, as if the box were
+// the whole viewport (the painting area of a fixed background), in CSS
+// pixels of the page; and its clip, its border box (or padding box)
+// rounded by its corners, in the layer's coordinates, which move with it.
+static void updateExportedFixedBackgroundImage(RenderLayerBacking& backing, RenderBox& box, GraphicsLayer& graphicsLayer, const Style::BackgroundLayer& backgroundLayer, LayoutSize offset, float deviceScaleFactor)
+{
+    UNUSED_PARAM(backing);
+    const auto zoom = box.style().usedZoomForLength();
+    const auto borderBox = box.borderBoxRect();
+    auto geometry = BackgroundPainter::calculateFillLayerImageGeometry(box, &box, backgroundLayer, zoom, { }, borderBox);
+    auto destination = geometry.destinationRect;
+    destination.move(offset);
+    graphicsLayer.setContentsTileSize(geometry.tileSize);
+    graphicsLayer.setContentsTilePhase(geometry.phase);
+    graphicsLayer.setContentsRect(destination);
+    auto shape = BorderShape::shapeForBorderRect(box.style(), borderBox);
+    auto clip = backgroundLayer.clip() == FillBox::PaddingBox ? shape.deprecatedPixelSnappedInnerRoundedRect(deviceScaleFactor) : shape.deprecatedPixelSnappedRoundedRect(deviceScaleFactor);
+    clip.move(offset);
+    graphicsLayer.setContentsClippingRect(clip);
+    RefPtr image = exportedFixedBackgroundImage(box, geometry.tileSize, deviceScaleFactor);
+    graphicsLayer.setContentsToImage(image.get());
+
+#if USE(COORDINATED_GRAPHICS)
+    if (auto* layer = dynamicDowncast<GraphicsLayerCoordinated>(graphicsLayer)) {
+        // The viewport in the box's coordinates is where the page's (0, 0) is.
+        CheckedRef frameView = box.view().frameView();
+        const auto scroll = frameView->documentScrollPositionRelativeToViewOrigin();
+        LayoutPoint origin(box.localToAbsolute(FloatPoint()));
+        origin.move(-scroll.x(), -scroll.y());
+        LayoutRect viewport(LayoutPoint(-origin.x(), -origin.y()), LayoutSize(frameView->sizeForVisibleContent()));
+        auto onPage = BackgroundPainter::calculateFillLayerImageGeometry(box, &box, backgroundLayer, zoom, { }, viewport);
+        if (!onPage.spaceSize.isZero()) {
+            // background-repeat: space: tiles apart, which the table cannot say.
+            layer->setExportFixedImage(std::nullopt, { }, FloatRoundedRect { });
+            return;
+        }
+        FloatRect paint(onPage.destinationRect);
+        paint.moveBy(FloatPoint(origin));
+        FloatRect tile(FloatPoint(onPage.destinationRect.location() - onPage.phase), FloatSize(onPage.tileSize));
+        tile.moveBy(FloatPoint(origin));
+        layer->setExportFixedImage(paint, tile, clip);
+    }
+#else
+    UNUSED_PARAM(deviceScaleFactor);
+#endif
+}
+
 void RenderLayerBacking::updateDirectlyCompositedBackgroundImage(PaintedContentsInfo& contentsInfo, bool& didUpdateContentsRect)
 {
+#if USE(COORDINATED_GRAPHICS)
+    // Bruma (webkit-layers step 5): none unless set below.
+    if (auto* layer = dynamicDowncast<GraphicsLayerCoordinated>(m_graphicsLayer.get()))
+        layer->setExportFixedImage(std::nullopt, { }, FloatRoundedRect { });
+#endif
     if (!GraphicsLayer::supportsContentsTiling())
         return;
 
@@ -3493,6 +3745,11 @@ void RenderLayerBacking::updateDirectlyCompositedBackgroundImage(PaintedContents
     }
 
     auto& backgroundLayer = backgroundLayers.usedFirst();
+    if (backgroundLayer.attachment() == FillAttachment::FixedBackground) {
+        updateExportedFixedBackgroundImage(*this, *renderBox(), *m_graphicsLayer, backgroundLayer, contentOffsetInCompositingLayer(), deviceScaleFactor());
+        didUpdateContentsRect = true;
+        return;
+    }
     auto backgroundBox = LayoutRect { backgroundBoxForSimpleContainerPainting() };
     // FIXME: Absolute paint location is required here.
     auto geometry = BackgroundPainter::calculateFillLayerImageGeometry(*renderBox(), renderBox(), backgroundLayer, renderer().style().usedZoomForLength(), { }, backgroundBox);

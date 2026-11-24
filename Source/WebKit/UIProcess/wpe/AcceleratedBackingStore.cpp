@@ -412,6 +412,18 @@ void AcceleratedBackingStore::renderPendingBuffer()
                 entry.backdrop_filters = entry.n_backdrop_filters ? filters.span().subspan(filterIndex).data() : nullptr;
                 filterIndex += entry.n_backdrop_filters;
             }
+            if (layer.image) {
+                const auto& image = *layer.image;
+                entry.has_image = TRUE;
+                entry.image_part.slot = { image.part.slot.x(), image.part.slot.y(), image.part.slot.width(), image.part.slot.height() };
+                entry.image_part.rect = { image.part.rect.x(), image.part.rect.y(), image.part.rect.width(), image.part.rect.height() };
+                entry.image_part.turns = image.part.turns;
+                const float paint[4] = { image.paint.x(), image.paint.y(), image.paint.width(), image.paint.height() };
+                std::ranges::copy(paint, entry.image_rect);
+                const float tile[4] = { image.tile.x(), image.tile.y(), image.tile.width(), image.tile.height() };
+                std::ranges::copy(tile, entry.image_tile);
+                rounded(image.clip, entry.image_clip, entry.image_clip_radii);
+            }
             partIndex += entry.n_parts;
             inputIndex += entry.n_input;
             layers.append(entry);

@@ -408,6 +408,19 @@ void CoordinatedPlatformLayer::setExportID(uint64_t exportID, uint64_t holeID, c
     notifyCompositionRequired();
 }
 
+void CoordinatedPlatformLayer::setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip, bool unhandled)
+{
+    assertIsHeld(m_lock);
+    if (m_exportFixedImagePaint == paint && m_exportFixedImageTile == tile && m_exportFixedImageClip == clip && m_exportFixedUnhandled == unhandled)
+        return;
+    m_exportFixedImagePaint = paint;
+    m_exportFixedImageTile = tile;
+    m_exportFixedImageClip = clip;
+    m_exportFixedUnhandled = unhandled;
+    m_pendingChanges.add(Change::ExportID);
+    notifyCompositionRequired();
+}
+
 void CoordinatedPlatformLayer::setExportHoleRect(const std::optional<FloatRect>& rect, const std::optional<FloatRect>& box)
 {
     assertIsMainThread();
@@ -1394,6 +1407,7 @@ void CoordinatedPlatformLayer::flushCompositingStateOnSkiaTarget(const OptionSet
             layer.setExportBackdropID(m_exportBackdropID);
             layer.setExportHole(m_exportHoleID, m_exportHoleContents.value_or(FloatRect { }), m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural);
             layer.setExportBox(m_exportBoxRect);
+            layer.setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, m_exportFixedUnhandled);
             layer.setExportInput(m_eventRegion.region().rects());
             m_pendingChanges.remove(Change::ExportID);
         }

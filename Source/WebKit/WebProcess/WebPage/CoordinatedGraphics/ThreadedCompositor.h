@@ -41,6 +41,7 @@
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/gpu/ganesh/GrContextThreadSafeProxy.h>
 #include <skia/gpu/ganesh/GrDirectContext.h>
+#include <skia/core/SkImage.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/Atomics.h>
 #include <wtf/CheckedPtr.h>
@@ -188,8 +189,13 @@ private:
             // What changed in it since the last frame, in its pixels, for
             // the platform (#64): empty when nothing, unset when all of it.
             std::optional<Vector<WebCore::IntRect>> changed;
+            // Step 5: it holds its fixed background's image, not its paint.
+            bool isImage { false };
         };
         Vector<Part, 4> parts;
+        // Step 5: its fixed background's image (none: none carried).
+        sk_sp<SkImage> image;
+        bool imageShared { false }; // stored for an earlier entry
     };
     Vector<PlannedExport> m_exportPlan;
     // Each part's slot: its room (capacity), the slot it was given in it, its
@@ -205,6 +211,7 @@ private:
         WebCore::IntRect rect;
         uint64_t version { 0 };
         ExportUpdates updates;
+        uint32_t imageID { 0 }; // step 5: the image it holds, if an image's
     };
     Vector<ExportSlot> m_exportSlots;
     uint64_t m_exportVersions { 0 };

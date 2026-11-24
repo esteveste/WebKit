@@ -50,6 +50,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkPaint.h>
 #include <skia/core/SkPathBuilder.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+#include <wtf/HashSet.h>
 #include <wtf/SetForScope.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -559,7 +560,12 @@ struct ExportPartToPlace {
     IntSize stored;
     // What changed in it since the last paint, in the page (unset: unknown).
     std::optional<Vector<IntRect>> damage;
+    // Step 5: it holds its export's fixed background image, this one.
+    bool isImage { false };
+    uint32_t imageID { 0 };
 };
+// Step 5: a fixed background's image is the part of this index of its entry.
+static constexpr unsigned s_exportImagePart = 1u << 16;
 }
 
 static constexpr int s_exportGutter = 2; // no sampling across slots
@@ -649,6 +655,9 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     rootLayer.collectExportedLayers(exported, matrix.m11());
 
     Vector<ExportPartToPlace> toPlace;
+    // Step 5: the images planned, by identity: one stored for every entry
+    // that shows it (every window's Mica).
+    HashSet<uint32_t> imagesPlanned;
     for (size_t i = 0; i < exported.size(); ++i) {
         auto& layer = exported[i];
         ExportedLayer entry;
@@ -677,7 +686,34 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
                 backdrop.filters.append({ step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur ? ExportedLayerFilterKind::Blur : ExportedLayerFilterKind::Matrix, step.values });
             entry.backdrop = WTF::move(backdrop);
         }
+        // Step 5: its fixed background's image, stored once at its size (at
+        // most a tile's on the page). One wider than the page is not stored
+        // (a slot is a shelf of it), and its entry says so.
+        sk_sp<SkImage> image;
+        if (layer.fixedImage && layer.fixedImage->stored.width() > size.width())
+            entry.unrepresented |= OptionSet { SkiaCompositingLayer::Exported::Unrepresented::Fixed }.toRaw();
+        else if (layer.fixedImage) {
+            entry.image = ExportedLayerImage { { }, layer.fixedImage->paint, layer.fixedImage->tile, layer.fixedImage->clip };
+            image = layer.fixedImage->image;
+        }
         m_exportPlan.append({ layer.layer, layer.toPixels, layer.segmented ? std::optional<unsigned>(layer.segment) : std::nullopt, WTF::move(entry), { } });
+        m_exportPlan.last().image = image;
+        if (image && !imagesPlanned.add(image->uniqueID()).isNewEntry)
+            m_exportPlan.last().imageShared = true;
+        else if (image) {
+            // A new version of it only when the image changes.
+            const auto stored = layer.fixedImage->stored;
+            const uint32_t imageID = image->uniqueID();
+            std::optional<Vector<IntRect>> damage;
+            for (const auto& slot : m_exportSlots) {
+                if (slot.layer == layer.layer.get() && slot.exportID == layer.layer->exportID() && slot.segment == layer.segment && slot.partIndex == s_exportImagePart) {
+                    if (slot.imageID == imageID)
+                        damage = Vector<IntRect> { };
+                    break;
+                }
+            }
+            toPlace.append({ i, s_exportImagePart, IntRect(IntPoint(), stored), false, stored, WTF::move(damage), true, imageID });
+        }
         // A part longer than the page is wide (stored turned or not) is
         // split along its length, so every slot fits a shelf (#65).
         Vector<IntRect, 4> parts;
@@ -794,12 +830,14 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         // stored, and its entry says so (no silent limit).
         if (m_maxTextureSize > 0 && capacity.maxY() > m_maxTextureSize) {
             planned.entry.unrepresented |= OptionSet { SkiaCompositingLayer::Exported::Unrepresented::Size }.toRaw();
+            if (part->isImage)
+                planned.entry.image = std::nullopt;
             continue;
         }
         IntRect slot(capacity.location(), part->stored);
         auto contents = version(*part, slot);
-        planned.parts.append({ slot, part->rect, part->turned, contents.version, contents.updates, WTF::move(contents.changed) });
-        slots.append({ planned.layer.get(), planned.layer->exportID(), planned.segment.value_or(0), part->partIndex, part->turned, capacity, slot, part->rect, contents.version, WTF::move(contents.updates) });
+        planned.parts.append({ slot, part->rect, part->turned, contents.version, contents.updates, WTF::move(contents.changed), part->isImage });
+        slots.append({ planned.layer.get(), planned.layer->exportID(), planned.segment.value_or(0), part->partIndex, part->turned, capacity, slot, part->rect, contents.version, WTF::move(contents.updates), part->imageID });
         needed = std::max(needed, capacity.maxY() - size.height());
     }
     m_exportSlots = WTF::move(slots);
@@ -849,6 +887,8 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
     };
 
     AcceleratedSurface::ExportedLayers table;
+    // Step 5: where each image is stored, for the entries that share it.
+    HashMap<uint32_t, ExportedLayerPart> imageParts;
     // What changed since the last frame, for the platform (#64): its copy
     // holds the last frame, so what a target repaints to catch up is not it.
     Vector<IntRect> changedInBuffer;
@@ -890,11 +930,30 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
                     canvas.clipPath(changed.detach());
                 }
                 canvas.clear(SK_ColorTRANSPARENT);
-                planned.layer->paintExported(canvas, planned.toPixels, planned.segment);
+                if (part.isImage) {
+                    // Step 5: the image, scaled to the size it is stored at.
+                    SkPaint paint;
+                    paint.setBlendMode(SkBlendMode::kSrc);
+                    canvas.drawImageRect(planned.image.get(), SkRect::MakeWH(rect.width(), rect.height()), SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear), &paint);
+                } else
+                    planned.layer->paintExported(canvas, planned.toPixels, planned.segment);
                 canvas.restore();
             }
             nowHeld.append({ slot, part.version });
-            planned.entry.parts.append({ slot, rect, part.turned ? 1u : 0u });
+            if (part.isImage && planned.entry.image) {
+                planned.entry.image->part = { slot, rect, 0 };
+                imageParts.set(planned.image->uniqueID(), planned.entry.image->part);
+            }
+            else if (!part.isImage)
+                planned.entry.parts.append({ slot, rect, part.turned ? 1u : 0u });
+        }
+        if (planned.imageShared && planned.entry.image) {
+            if (auto part = imageParts.getOptional(planned.image->uniqueID()))
+                planned.entry.image->part = *part;
+            else {
+                planned.entry.image = std::nullopt;
+                planned.entry.unrepresented |= OptionSet { SkiaCompositingLayer::Exported::Unrepresented::Size }.toRaw();
+            }
         }
         table.append(WTF::move(planned.entry));
     }

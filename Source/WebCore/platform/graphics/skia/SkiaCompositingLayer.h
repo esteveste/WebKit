@@ -100,6 +100,17 @@ public:
     void setExportID(uint64_t id) { m_exportID = id; }
     // Step 5: the name the page gave its backdrop-filter (0: none).
     void setExportBackdropID(uint64_t id) { m_exportBackdropID = id; }
+    // Step 5: its contents image is a background fixed to the page, which the
+    // table carries: the area its tiles cover and one tile, in CSS pixels of
+    // the page, and its clip in layer coordinates (none: not one); and, on an
+    // export, whether a fixed background in it is painted with its pixels.
+    void setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip, bool unhandled)
+    {
+        m_exportFixedImagePaint = paint;
+        m_exportFixedImageTile = tile;
+        m_exportFixedImageClip = clip;
+        m_exportFixedUnhandled = unhandled;
+    }
     // Step 2: a place for content the embedder draws (a window): where the
     // content goes, and its clip, in layer coordinates (0: not a hole); step
     // 3: the size its layout asks of the content, and the content's natural
@@ -140,6 +151,7 @@ public:
             Backdrop = 1 << 4, // a backdrop-filter in it, painted with only its own pixels behind
             Order = 1 << 5, // content painted above it (or depth-sorted with it) that the table puts below
             Size = 1 << 6, // parts not stored: the buffer would pass the GPU's largest texture
+            Fixed = 1 << 7, // a background fixed to the page in it, painted with its pixels
         };
         Kind kind { Kind::Contents };
         uint64_t id { 0 };
@@ -209,6 +221,21 @@ public:
             Vector<SkiaCompositingLayerFilters::Step> steps;
         };
         std::optional<Backdrop> backdrop;
+        // Contents (step 5): a background fixed to the page (Mica: the
+        // wallpaper where the window is on the screen) that starts it, drawn
+        // by the embedder under its pixels (after its backdrop): its image,
+        // stored at `stored` (its size, or a tile's on the page if smaller),
+        // its tiles from `tile` across `paint`, in the page's device pixels,
+        // where they stay when the embedder moves it; clipped to `clip`, in
+        // its pixels, which moves with it.
+        struct FixedImage {
+            sk_sp<SkImage> image;
+            IntSize stored;
+            FloatRect paint;
+            FloatRect tile;
+            FloatRoundedRect clip;
+        };
+        std::optional<FixedImage> fixedImage;
     };
     // Clips down the walk, each in its layer's space with that space's matrix
     // to the page.
@@ -267,6 +294,7 @@ private:
     bool hasExportInSubtree() const;
     void clearAutoExports();
     bool hasBackdropReachingOut() const;
+    std::optional<Exported::FixedImage> exportedFixedImage(const TransformationMatrix& toExport, const ExportClips& innerClips, const TransformationMatrix& exportToPixels, bool clipped, float deviceScale) const;
     struct ExportSegments;
     void assignExportSegments(ExportSegments&, bool contained, bool spans);
     bool sharesAncestor3DRenderingContext() const;
@@ -512,6 +540,12 @@ private:
     bool m_autoExported { false }; // exported as an overlay by this paint's table
     uint64_t m_exportHoleID { 0 }; // Bruma (webkit-layers step 2)
     uint64_t m_exportBackdropID { 0 }; // Bruma (webkit-layers step 5)
+    std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
+    FloatRect m_exportFixedImageTile;
+    FloatRoundedRect m_exportFixedImageClip;
+    bool m_exportFixedUnhandled { false };
+    bool m_exportFixedImageExported { false }; // this paint's table carries it: not in the export's pixels
+    bool m_exportStartsGlass { false }; // its backdrop-filter starts a segment of its export
     FloatRect m_exportHoleContents;
     FloatRoundedRect m_exportHoleClip;
     FloatSize m_exportHoleRequest;
