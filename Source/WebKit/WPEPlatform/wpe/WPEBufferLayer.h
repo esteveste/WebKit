@@ -46,8 +46,10 @@ G_BEGIN_DECLS
  * @WPE_BUFFER_LAYER_UNREPRESENTED_HOLE: a hole the layer's parts could not be cut around
  * @WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP: a backdrop-filter in it that
  *   reads what is behind it, which neither its pixels nor @backdrop_filters
- *   say (one in its subtree, not its own; or a filter with no
- *   #WPEBufferLayerFilter, a drop-shadow())
+ *   say (a filter with no #WPEBufferLayerFilter, a drop-shadow(); glass in
+ *   an export that its map turns or stretches, that has an opacity, a mask
+ *   or a clip path of its own, or that a clip cuts; an export split at its
+ *   glass under a group effect)
  * @WPE_BUFFER_LAYER_UNREPRESENTED_ORDER: content the page paints above the
  *   layer (or sorts with it in a 3D rendering context) that the table's order
  *   puts below it
@@ -178,6 +180,7 @@ typedef struct {
  * @parts: for contents, its pixels in the buffer
  * @n_parts: the number of @parts
  * @input: for contents, where it takes the pointer, in the layer's pixels
+ *   (of an export in several layers, on the first)
  * @n_input: the number of @input rects
  * @clip_paths: (array length=n_clip_paths): paths that clip it, in the
  *   layer's pixels: it is clipped to their intersection, as to @clip and
@@ -200,7 +203,8 @@ typedef struct {
  *   that clip it from inside what is moved with it, in the layer's pixels
  * @n_inner_clip_paths: the number of @inner_clip_paths
  * @has_backdrop: for contents, whether its element has a backdrop-filter
- *   for the embedder to draw: what is behind the layer on the screen, through
+ *   for the embedder to draw (or, of an export's later layers, the element
+ *   that starts it): what is behind the layer on the screen, through
  *   @backdrop_filters, inside @backdrop_rect, under the layer's pixels (which
  *   do not hold it), with the layer's transform, opacity and clips
  * @backdrop_id: the name the page gave it (data-wpe-backdrop="N"), for a
@@ -213,6 +217,14 @@ typedef struct {
  * A layer of the frame a #WPEBuffer holds, painted apart or left for the
  * embedder, which composites it with these properties. Layers come in the
  * page's paint order.
+ *
+ * An export (data-wpe-export) whose subtree holds a backdrop-filter that
+ * reads what is behind the export on the screen is split there: it comes as
+ * several contents layers with its @id, in paint order, each holding what
+ * the page paints from one such backdrop-filter to the next, the later ones
+ * starting with it (@has_backdrop), so the embedder draws each from what is
+ * behind it at that point. The holes in it come after the layer painted
+ * before them.
  */
 typedef struct {
     guint64 id;

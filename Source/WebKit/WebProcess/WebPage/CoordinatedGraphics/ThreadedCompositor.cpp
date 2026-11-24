@@ -677,7 +677,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
                 backdrop.filters.append({ step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur ? ExportedLayerFilterKind::Blur : ExportedLayerFilterKind::Matrix, step.values });
             entry.backdrop = WTF::move(backdrop);
         }
-        m_exportPlan.append({ layer.layer, layer.toPixels, WTF::move(entry), { } });
+        m_exportPlan.append({ layer.layer, layer.toPixels, layer.segmented ? std::optional<unsigned>(layer.segment) : std::nullopt, WTF::move(entry), { } });
         // A part longer than the page is wide (stored turned or not) is
         // split along its length, so every slot fits a shelf (#65).
         Vector<IntRect, 4> parts;
@@ -708,8 +708,9 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     // The slot each part had, if it still fits there.
     auto previous = [&](const ExportPartToPlace& part) -> const ExportSlot* {
         auto* layer = m_exportPlan[part.exportIndex].layer.get();
+        const auto segment = m_exportPlan[part.exportIndex].segment.value_or(0);
         for (const auto& slot : m_exportSlots) {
-            if (slot.layer == layer && slot.exportID == layer->exportID() && slot.partIndex == part.partIndex && slot.turned == part.turned
+            if (slot.layer == layer && slot.exportID == layer->exportID() && slot.segment == segment && slot.partIndex == part.partIndex && slot.turned == part.turned
                 && slot.capacity.width() >= part.stored.width() && slot.capacity.height() == part.stored.height())
                 return &slot;
         }
@@ -760,9 +761,10 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     };
     auto version = [&](const ExportPartToPlace& part, const IntRect& slot) -> Contents {
         auto* layer = m_exportPlan[part.exportIndex].layer.get();
+        const auto segment = m_exportPlan[part.exportIndex].segment.value_or(0);
         const ExportSlot* before = nullptr;
         for (const auto& kept : m_exportSlots) {
-            if (kept.layer == layer && kept.exportID == layer->exportID() && kept.partIndex == part.partIndex
+            if (kept.layer == layer && kept.exportID == layer->exportID() && kept.segment == segment && kept.partIndex == part.partIndex
                 && kept.slot == slot && kept.rect == part.rect && kept.turned == part.turned) {
                 before = &kept;
                 break;
@@ -797,7 +799,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         IntRect slot(capacity.location(), part->stored);
         auto contents = version(*part, slot);
         planned.parts.append({ slot, part->rect, part->turned, contents.version, contents.updates, WTF::move(contents.changed) });
-        slots.append({ planned.layer.get(), planned.layer->exportID(), part->partIndex, part->turned, capacity, slot, part->rect, contents.version, WTF::move(contents.updates) });
+        slots.append({ planned.layer.get(), planned.layer->exportID(), planned.segment.value_or(0), part->partIndex, part->turned, capacity, slot, part->rect, contents.version, WTF::move(contents.updates) });
         needed = std::max(needed, capacity.maxY() - size.height());
     }
     m_exportSlots = WTF::move(slots);
@@ -888,7 +890,7 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
                     canvas.clipPath(changed.detach());
                 }
                 canvas.clear(SK_ColorTRANSPARENT);
-                planned.layer->paintExported(canvas, planned.toPixels);
+                planned.layer->paintExported(canvas, planned.toPixels, planned.segment);
                 canvas.restore();
             }
             nowHeld.append({ slot, part.version });

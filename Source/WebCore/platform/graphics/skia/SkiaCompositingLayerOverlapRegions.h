@@ -52,6 +52,7 @@ struct ComputeOverlapRegionData {
     Region overlapRegion;
     Region nonOverlapRegion;
     TransformationMatrix canvasTransform;
+    std::optional<unsigned> exportSegment; // Bruma (webkit-layers step 5): only what a segment of an export holds
 
     void resolveOverlaps(const IntRect&);
 };

@@ -172,6 +172,8 @@ private:
         RefPtr<WebCore::SkiaCompositingLayer> layer;
         // From the page to its pixels, for painting it there.
         WebCore::TransformationMatrix toPixels;
+        // Of an export split at its glass (step 5), the segment it paints.
+        std::optional<unsigned> segment;
         // Its table entry; for contents, the parts are added when painted.
         ExportedLayer entry;
         // Each part's slot in the buffer and rect in its pixels (E1-H: the
@@ -195,6 +197,7 @@ private:
     struct ExportSlot {
         const WebCore::SkiaCompositingLayer* layer { nullptr };
         uint64_t exportID { 0 };
+        unsigned segment { 0 };
         unsigned partIndex { 0 };
         bool turned { false };
         WebCore::IntRect capacity;

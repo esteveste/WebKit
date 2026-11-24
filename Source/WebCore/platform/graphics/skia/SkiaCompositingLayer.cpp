@@ -1059,7 +1059,10 @@ void SkiaCompositingLayer::paintSelfAndChildren(SkCanvas& canvas, PaintContext& 
     if (stopPaintingIntoBackdropIfNeeded(context))
         return;
 
-    paintSelf(canvas, context);
+    // Bruma (webkit-layers step 5): of a segmented export, its own content
+    // is painted with its segment; its children with theirs, under its clip.
+    if (!context.exportSegment || m_exportSegment == *context.exportSegment)
+        paintSelf(canvas, context);
 
     if (m_children.isEmpty())
         return;
@@ -1636,6 +1639,9 @@ void SkiaCompositingLayer::recursivePaint(SkCanvas& canvas, PaintContext& contex
     // Bruma (webkit-layers E1): an exported layer is painted only by its own walk.
     if (exportID() && context.skipExported && context.exportRoot != this)
         return;
+    // Step 5: a segment of an export paints only what it holds.
+    if (!inExportSegment(context.exportSegment))
+        return;
     if (!isVisible())
         return;
 
@@ -1748,7 +1754,48 @@ struct SkiaCompositingLayer::ExportAncestry {
     bool masked { false };
     bool filtered { false };
     SkiaCompositingLayer* inExport { nullptr };
+    // Step 5: in an export, its pixels from the page, its segments, and the
+    // glass that starts each segment after the first (none: one the table
+    // cannot say), filled as the walk meets it.
+    TransformationMatrix exportToPixels;
+    const ExportSegments* exportSegments { nullptr };
+    Vector<std::optional<Exported::Backdrop>>* exportGlass { nullptr };
 };
+
+// Step 5: an export's subtree in paint order, split at each backdrop-filter
+// in it that reads past it (no backdrop root between them: what is behind it
+// is on the screen, where the embedder draws). Painted apart, each segment
+// is what the page paints between two such glasses, so the embedder draws
+// each glass from what is behind on the screen, between the segments, as a
+// display compositor draws a backdrop-filter's quad (Chromium's viz) or Core
+// Animation a backdrop layer: in order, from what its target already holds.
+struct SkiaCompositingLayer::ExportSegments {
+    unsigned last { 0 };
+    // The layer that starts each segment after the first.
+    Vector<SkiaCompositingLayer*> glass;
+    // A layer split between segments that does more than move and clip its
+    // subtree (a group effect, a reflection, a 3D rendering context): its
+    // segments painted apart are not what it paints.
+    bool broken { false };
+};
+
+// Each layer of an export's subtree is given the segment its own content is
+// in and the last one its subtree reaches. `contained`: a backdrop root is
+// between it and the export (the export's own included), so a glass in it
+// reads only the export's pixels and WebKit paints it.
+void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, bool contained, bool isRoot)
+{
+    if (!isRoot && m_backdrop.filter && !contained) {
+        segments.glass.append(this);
+        ++segments.last;
+    }
+    m_exportSegment = segments.last;
+    for (auto& child : m_children)
+        child->assignExportSegments(segments, contained || m_isBackdropRoot, false);
+    m_exportSegmentLast = segments.last;
+    if (m_exportSegmentLast > m_exportSegment && ((!isRoot && opacity() != 1) || filter() || m_mask || m_blendMode || m_replica || m_preserves3D))
+        segments.broken = true;
+}
 
 // Bruma (webkit-layers step 4): what the walk has met so far, in paint order.
 // A composited layer outside every export that paints after a hole paints
@@ -2010,6 +2057,53 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         own.masked = true;
     own.filtered |= !!filter();
 
+    // Step 5: a glass that starts a segment of the export it is in: its
+    // border box in the export's pixels, inside the clips between them, its
+    // chain with a blur's deviation in those pixels. None (the table cannot
+    // say it, a check fails): a filter with no step, a map that turns or
+    // stretches it, its own opacity (its pixels' but not its glass's), a mask
+    // or a clip path, a 3D rendering context it is sorted in, or a clip that
+    // cuts its box (the blur's edge is the box's).
+    if (ancestry.exportSegments && m_exportSegment && ancestry.exportSegments->glass[m_exportSegment - 1] == this) {
+        auto& glass = (*ancestry.exportGlass)[m_exportSegment - 1];
+        glass = std::nullopt;
+        auto toExport = ancestry.exportToPixels;
+        toExport.multiply(onPlane(m_transforms.combined));
+        const auto unit = toExport.mapRect(FloatRect(0, 0, 1, 1));
+        const bool plain = m_backdrop.steps && isAxisAligned(toExport) && std::abs(unit.width() - unit.height()) <= 1e-3f * unit.width()
+            && opacity() == 1 && !(m_mask && !m_mask->m_clipPath) && own.innerClipPaths.isEmpty() && !sharesAncestor3DRenderingContext();
+        std::optional<FloatRoundedRect> box;
+        if (plain)
+            box = mapAxisAligned(toExport, m_backdrop.clipRect);
+        for (const auto& [clip, clipMatrix] : own.innerClips) {
+            if (!box)
+                break;
+            auto clipToExport = ancestry.exportToPixels;
+            clipToExport.multiply(onPlane(clipMatrix));
+            if (!isAxisAligned(clipToExport)) {
+                box = std::nullopt;
+                break;
+            }
+            auto both = intersectRounded(*box, mapAxisAligned(clipToExport, clip));
+            auto same = [](const FloatRect& a, const FloatRect& b) {
+                return std::abs(a.x() - b.x()) < 0.01f && std::abs(a.y() - b.y()) < 0.01f && std::abs(a.maxX() - b.maxX()) < 0.01f && std::abs(a.maxY() - b.maxY()) < 0.01f;
+            };
+            box = both && same(both->rect(), box->rect()) ? both : std::nullopt;
+        }
+        if (box) {
+            Exported::Backdrop backdrop;
+            backdrop.id = m_exportBackdropID;
+            backdrop.rect = *box;
+            backdrop.steps = *m_backdrop.steps;
+            for (auto& step : backdrop.steps) {
+                if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
+                    step.values[0] *= unit.width();
+            }
+            glass = WTF::move(backdrop);
+            m_backdrop.exported = true;
+        }
+    }
+
     if (m_exportHoleID) {
         Exported hole;
         hole.kind = Exported::Kind::Hole;
@@ -2085,8 +2179,16 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     if (m_exportBox)
         entry.rect = FloatRect(m_exportBox->x() * deviceScale, m_exportBox->y() * deviceScale, m_exportBox->width() * deviceScale, m_exportBox->height() * deviceScale);
 
+    // Step 5: its segments (one, unless glass in it reads past it).
+    ExportSegments segments;
+    assignExportSegments(segments, false, true);
+    Vector<std::optional<Exported::Backdrop>> glass(segments.last);
+
     Vector<Exported> holes;
     forChildren.inExport = this;
+    forChildren.exportToPixels = entry.toPixels;
+    forChildren.exportSegments = &segments;
+    forChildren.exportGlass = &glass;
     for (auto& child : m_children)
         child->collectExported(holes, forChildren, walk, deviceScale);
     // Step 5: its own backdrop-filter reads what is behind it on the
@@ -2110,7 +2212,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         } else
             entry.unrepresented.add(Unrepresented::Backdrop);
     }
-    if (hasBackdropReachingOut())
+    if (segments.broken)
         entry.unrepresented.add(Unrepresented::Backdrop);
     if (automatic && sharesAncestor3DRenderingContext())
         entry.unrepresented.add(Unrepresented::Order);
@@ -2129,7 +2231,12 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             entry.unrepresented.add(Unrepresented::Hole);
         break;
     }
-    entry.bounds = exportedBounds(entry.toPixels);
+    const bool segmented = segments.last > 0;
+    auto segment = [&](unsigned s) -> std::optional<unsigned> {
+        return segmented ? std::optional<unsigned>(s) : std::nullopt;
+    };
+    entry.segmented = segmented;
+    entry.bounds = exportedBounds(entry.toPixels, segment(0));
     Region input;
     collectExportInput(input, entry.toPixels);
     entry.input = input.rects();
@@ -2139,10 +2246,52 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         m_autoExported = false;
         return;
     }
+    // Each later segment: the same layer, its pixels what that segment
+    // paints, its glass the one that starts it. The export's input is on its
+    // first entry (where it takes the pointer, whatever order it paints in).
+    Vector<Exported> later;
+    for (unsigned s = 1; s <= segments.last; ++s) {
+        Exported next;
+        next.kind = Exported::Kind::Contents;
+        next.id = entry.id;
+        next.segment = s;
+        next.segmented = true;
+        next.layer = this;
+        next.transform = entry.transform;
+        next.toPixels = entry.toPixels;
+        next.opacity = entry.opacity;
+        next.clip = entry.clip;
+        next.roundedClip = entry.roundedClip;
+        next.clipPaths = entry.clipPaths;
+        next.unrepresented = entry.unrepresented;
+        next.rect = entry.rect;
+        if (glass[s - 1])
+            next.backdrop = WTF::move(glass[s - 1]);
+        else
+            next.unrepresented.add(Unrepresented::Backdrop);
+        next.bounds = exportedBounds(next.toPixels, s);
+        next.parts = exportedParts(next.bounds, cut);
+        next.damage = exportedDamage(next.bounds, next.toPixels, s);
+        later.append(WTF::move(next));
+    }
     entry.parts = exportedParts(entry.bounds, cut);
-    entry.damage = exportedDamage(entry.bounds, entry.toPixels);
+    entry.damage = exportedDamage(entry.bounds, entry.toPixels, segment(0));
+    if (m_exportRectTrackers.size() > segments.last + 1)
+        m_exportRectTrackers.shrink(segments.last + 1);
+    // In paint order: each segment, then the holes painted in it.
+    auto holesIn = [&](unsigned s) {
+        for (auto& hole : holes) {
+            if (hole.layer && hole.layer->m_exportSegment == s)
+                exported.append(WTF::move(hole));
+        }
+    };
     exported.append(WTF::move(entry));
-    exported.appendVector(WTF::move(holes));
+    holesIn(0);
+    for (auto& next : later) {
+        const auto s = next.segment;
+        exported.append(WTF::move(next));
+        holesIn(s);
+    }
 }
 
 // E1-H: the bands around the hole (top and bottom at full width, then the
@@ -2170,7 +2319,7 @@ Vector<IntRect, 4> SkiaCompositingLayer::exportedParts(const IntRect& bounds, co
 }
 
 // What it and its subtree paint, in its pixels, filter outsets included.
-IntRect SkiaCompositingLayer::exportedBounds(const TransformationMatrix& toPixels)
+IntRect SkiaCompositingLayer::exportedBounds(const TransformationMatrix& toPixels, std::optional<unsigned> segment)
 {
     if (!m_contentsVisible)
         return { };
@@ -2179,7 +2328,8 @@ IntRect SkiaCompositingLayer::exportedBounds(const TransformationMatrix& toPixel
         .clipBounds = IntRect(-(1 << 20), -(1 << 20), 1 << 21, 1 << 21),
         .overlapRegion = { },
         .nonOverlapRegion = { },
-        .canvasTransform = { }
+        .canvasTransform = { },
+        .exportSegment = segment
     };
     computeOverlapRegions(data, toPixels, IncludesReplica::Yes);
     return data.overlapRegion.bounds();
@@ -2216,26 +2366,32 @@ bool SkiaCompositingLayer::exportChildrenChanged() const
 // pixels, with a tracker of its own (the page's walk skips the export).
 // Collected with the export's bounds moved to the origin; the tracker's rects
 // are in those coordinates, so a change of its bounds repaints it whole.
-std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds, const TransformationMatrix& toPixels)
+std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds, const TransformationMatrix& toPixels, std::optional<unsigned> segment)
 {
 #if ENABLE(DAMAGE_TRACKING)
     if (!m_damagePropagationEnabled || bounds.isEmpty())
         return std::nullopt;
-    const bool fresh = !m_exportRectTracker;
+    // A tracker a segment (step 5).
+    const unsigned index = segment.value_or(0);
+    if (m_exportRectTrackers.size() <= index)
+        m_exportRectTrackers.resize(index + 1);
+    auto& tracker = m_exportRectTrackers[index];
+    const bool fresh = !tracker;
     if (fresh)
-        m_exportRectTracker = makeUnique<LayerRectTracker>();
-    m_exportRectTracker->advanceToNextFrame();
+        tracker = makeUnique<LayerRectTracker>();
+    tracker->advanceToNextFrame();
 
     Damage damage(bounds.size(), Damage::Mode::Rectangles);
     PaintContext context;
     context.exportRoot = this;
     context.skipExported = true;
+    context.exportSegment = segment;
     context.accumulatedReplicaTransform = TransformationMatrix().translate(-bounds.x(), -bounds.y()).multiply(toPixels);
-    context.collectState.emplace(damage, *m_exportRectTracker);
+    context.collectState.emplace(damage, *tracker);
     SkNoDrawCanvas canvas(bounds.width(), bounds.height());
     SetForScope paintingAsExportRoot(m_paintingAsExportRoot, true);
     recursivePaint(canvas, context);
-    m_exportRectTracker->damageStaleLayerRectsAndAdvanceEntries(damage);
+    tracker->damageStaleLayerRectsAndAdvanceEntries(damage);
     resolveBackdropDamage(context.collectState->backdropRectsInFrame, damage);
 
     if (fresh || exportChildrenChanged())
@@ -2249,15 +2405,17 @@ std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds
 #else
     UNUSED_PARAM(bounds);
     UNUSED_PARAM(toPixels);
+    UNUSED_PARAM(segment);
     return std::nullopt;
 #endif
 }
 
-void SkiaCompositingLayer::paintExported(SkCanvas& canvas, const TransformationMatrix& toPixels)
+void SkiaCompositingLayer::paintExported(SkCanvas& canvas, const TransformationMatrix& toPixels, std::optional<unsigned> segment)
 {
     PaintContext context;
     context.exportRoot = this;
     context.skipExported = true;
+    context.exportSegment = segment;
     // In its own pixels: every layer of it is drawn with the page-to-pixels
     // matrix before its own, the mechanism replicas use; and without its
     // own opacity, which the embedder applies.
@@ -2271,6 +2429,11 @@ void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data,
 {
     if (!m_visible || !m_contentsVisible)
         return;
+    // Bruma (webkit-layers step 5): what a segment of an export paints (a
+    // layer that clips its children bounds them in every segment).
+    if (!inExportSegment(data.exportSegment))
+        return;
+    const bool ownSegment = !data.exportSegment || m_exportSegment == *data.exportSegment;
 
     auto filter = this->filter();
 
@@ -2279,6 +2442,9 @@ void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data,
         localBoundingRect = m_rect;
     else if (paintsContentsRect())
         localBoundingRect = m_contentsRect;
+
+    if (!ownSegment && !m_masksToBounds)
+        localBoundingRect = { };
 
     if (includesFilterOutsets == IncludesFilterOutsets::Yes)
         localBoundingRect.expand(toFloatBoxExtent(unclippedFilterOutsets()));
