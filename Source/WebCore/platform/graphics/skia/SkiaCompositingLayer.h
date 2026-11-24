@@ -205,6 +205,10 @@ public:
         std::optional<FloatSize> natural;
         // Hole: what of its rect shows, inside its content's clip.
         FloatRect shown;
+        // Hole: what its export's parts are cut around: `shown` less the
+        // rows its content clip's corners round, which show what the export
+        // paints under them.
+        FloatRect cut;
         // Contents: what it paints, filter outsets included (bounds), as the
         // parts stored: the bands around its hole (E1-H), else its bounds.
         IntRect bounds;

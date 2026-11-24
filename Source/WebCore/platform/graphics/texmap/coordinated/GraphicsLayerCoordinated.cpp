@@ -367,8 +367,19 @@ std::optional<FloatRect> GraphicsLayerCoordinated::exportHoleRect() const
                 // element's content larger than its box is clipped to it,
                 // and the frame's border there is painted).
                 auto rect = *coordinated.m_exportHoleContents;
-                if (!coordinated.m_exportHoleClip.rect().isEmpty())
-                    rect.intersect(coordinated.m_exportHoleClip.rect());
+                if (!coordinated.m_exportHoleClip.rect().isEmpty()) {
+                    // Its rounded corners show what is painted under them
+                    // (a frame's shadow, its background): the bands above
+                    // and below keep the rows they round.
+                    const auto& clip = coordinated.m_exportHoleClip;
+                    auto shown = clip.rect();
+                    const auto& radii = clip.radii();
+                    auto top = std::max(radii.topLeft().height(), radii.topRight().height());
+                    auto bottom = std::max(radii.bottomLeft().height(), radii.bottomRight().height());
+                    shown.shiftYEdgeTo(shown.y() + std::min(top, shown.height()));
+                    shown.shiftMaxYEdgeTo(std::max(shown.y(), shown.maxY() - bottom));
+                    rect.intersect(shown);
+                }
                 rect.moveBy(position);
                 rect.move(-coordinated.boundsOrigin().x(), -coordinated.boundsOrigin().y());
                 return rect;

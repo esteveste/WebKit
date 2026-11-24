@@ -2189,9 +2189,16 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         // element's content larger than its box is clipped to it), which
         // the export's parts are cut around.
         hole.shown = hole.rect;
+        hole.cut = hole.rect;
         if (!m_exportHoleClip.rect().isEmpty()) {
             auto clip = m_exportHoleClip.rect();
             hole.shown.intersect(FloatRect(clip.x() * deviceScale, clip.y() * deviceScale, clip.width() * deviceScale, clip.height() * deviceScale));
+            const auto& radii = m_exportHoleClip.radii();
+            auto top = std::max(radii.topLeft().height(), radii.topRight().height());
+            auto bottom = std::max(radii.bottomLeft().height(), radii.bottomRight().height());
+            clip.shiftYEdgeTo(clip.y() + std::min(top, clip.height()));
+            clip.shiftMaxYEdgeTo(std::max(clip.y(), clip.maxY() - bottom));
+            hole.cut.intersect(FloatRect(clip.x() * deviceScale, clip.y() * deviceScale, clip.width() * deviceScale, clip.height() * deviceScale));
         }
         hole.request = m_exportHoleRequest.scaled(deviceScale);
         if (m_exportHoleNatural)
@@ -2304,7 +2311,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         auto holeToExport = entry.toPixels;
         holeToExport.multiply(hole.transform);
         if (isAxisAligned(holeToExport))
-            cut = holeToExport.mapRect(hole.shown);
+            cut = holeToExport.mapRect(hole.cut);
         else
             entry.unrepresented.add(Unrepresented::Hole);
         break;
