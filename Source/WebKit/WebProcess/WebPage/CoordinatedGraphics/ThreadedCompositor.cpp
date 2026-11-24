@@ -779,6 +779,13 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     int needed = 0;
     for (const auto& [part, capacity] : placed) {
         auto& planned = m_exportPlan[part->exportIndex];
+        // The page and its export area are one buffer, one texture: a part
+        // whose slot would make it taller than the GPU can sample is not
+        // stored, and its entry says so (no silent limit).
+        if (m_maxTextureSize > 0 && capacity.maxY() > m_maxTextureSize) {
+            planned.entry.unrepresented |= OptionSet { SkiaCompositingLayer::Exported::Unrepresented::Size }.toRaw();
+            continue;
+        }
         IntRect slot(capacity.location(), part->stored);
         auto contents = version(*part, slot);
         planned.parts.append({ slot, part->rect, part->turned, contents.version, contents.updates, WTF::move(contents.changed) });

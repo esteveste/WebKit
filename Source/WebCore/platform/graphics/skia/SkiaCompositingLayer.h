@@ -136,6 +136,7 @@ public:
             Hole = 1 << 3, // a hole its export's parts cannot be cut around
             Backdrop = 1 << 4, // a backdrop-filter in it, painted with only its own pixels behind
             Order = 1 << 5, // content painted above it (or depth-sorted with it) that the table puts below
+            Size = 1 << 6, // parts not stored: the buffer would pass the GPU's largest texture
         };
         Kind kind { Kind::Contents };
         uint64_t id { 0 };

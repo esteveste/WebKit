@@ -49,6 +49,8 @@ G_BEGIN_DECLS
  * @WPE_BUFFER_LAYER_UNREPRESENTED_ORDER: content the page paints above the
  *   layer (or sorts with it in a 3D rendering context) that the table's order
  *   puts below it
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_SIZE: parts of the layer not stored in the
+ *   buffer, which would then be taller than the GPU's largest texture
  *
  * What applies to a #WPEBufferLayer that its fields cannot say.
  */
@@ -58,7 +60,8 @@ typedef enum {
     WPE_BUFFER_LAYER_UNREPRESENTED_FILTER = 1 << 2,
     WPE_BUFFER_LAYER_UNREPRESENTED_HOLE = 1 << 3,
     WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP = 1 << 4,
-    WPE_BUFFER_LAYER_UNREPRESENTED_ORDER = 1 << 5
+    WPE_BUFFER_LAYER_UNREPRESENTED_ORDER = 1 << 5,
+    WPE_BUFFER_LAYER_UNREPRESENTED_SIZE = 1 << 6
 } WPEBufferLayerUnrepresented;
 
 /**
