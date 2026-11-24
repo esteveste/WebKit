@@ -1800,6 +1800,18 @@ void SkiaCompositingLayer::clearAutoExports()
     }
 }
 
+// Whether it is in a 3D rendering context an ancestor establishes, with
+// other layers it is sorted with. A structural layer (a fixed element's
+// anchor) preserves 3D for its one child alone, which sorts with nothing.
+bool SkiaCompositingLayer::sharesAncestor3DRenderingContext() const
+{
+    for (auto* ancestor = m_parent.get(); ancestor && ancestor->m_preserves3D; ancestor = ancestor->m_parent.get()) {
+        if (ancestor->m_children.size() > 1)
+            return true;
+    }
+    return false;
+}
+
 // Whether a backdrop-filter in its subtree, its own aside, reads past it:
 // no backdrop root between that layer and it, it included. Painted apart,
 // such a backdrop would miss what is behind it on the screen.
@@ -2099,7 +2111,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     }
     if (hasBackdropReachingOut())
         entry.unrepresented.add(Unrepresented::Backdrop);
-    if (automatic && m_parent && m_parent->m_preserves3D)
+    if (automatic && sharesAncestor3DRenderingContext())
         entry.unrepresented.add(Unrepresented::Order);
 
     // E1-H: the parts are cut around its first hole, in its pixels, when the

@@ -255,6 +255,7 @@ private:
     bool hasExportInSubtree() const;
     void clearAutoExports();
     bool hasBackdropReachingOut() const;
+    bool sharesAncestor3DRenderingContext() const;
     IntRect exportedBounds(const TransformationMatrix& toPixels);
     Vector<IntRect, 4> exportedParts(const IntRect& bounds, const std::optional<FloatRect>& hole);
     std::optional<Damage> exportedDamage(const IntRect& bounds, const TransformationMatrix& toPixels);
