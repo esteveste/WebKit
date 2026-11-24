@@ -2098,6 +2098,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     if (m_backdrop.filter) {
         if (m_backdrop.steps) {
             Exported::Backdrop backdrop;
+            backdrop.id = m_exportBackdropID;
             backdrop.rect = mapAxisAligned(TransformationMatrix().scale(deviceScale), m_backdrop.clipRect);
             backdrop.steps = *m_backdrop.steps;
             for (auto& step : backdrop.steps) {

@@ -1220,16 +1220,22 @@ static void updateExportID(RenderLayerModelObject& renderer, GraphicsLayer* grap
 #if USE(COORDINATED_GRAPHICS)
     static MainThreadNeverDestroyed<const AtomString> exportAttribute("data-wpe-export"_s);
     static MainThreadNeverDestroyed<const AtomString> holeAttribute("data-wpe-export-hole"_s);
+    // Step 5: data-wpe-backdrop="N" names the element's backdrop-filter in
+    // the table, for a look the embedder keeps by that name.
+    static MainThreadNeverDestroyed<const AtomString> backdropAttribute("data-wpe-backdrop"_s);
     uint64_t exportID = 0;
     uint64_t holeID = 0;
+    uint64_t backdropID = 0;
     if (RefPtr element = renderer.element()) {
         exportID = parseInteger<uint64_t>(element->getAttribute(exportAttribute.get())).value_or(0);
         holeID = parseInteger<uint64_t>(element->getAttribute(holeAttribute.get())).value_or(0);
+        backdropID = parseInteger<uint64_t>(element->getAttribute(backdropAttribute.get())).value_or(0);
     }
     if (auto* layer = dynamicDowncast<GraphicsLayerCoordinated>(graphicsLayer)) {
         bool changed = layer->exportID() != exportID;
         layer->setExportID(exportID);
         layer->setExportHoleID(holeID);
+        layer->setExportBackdropID(backdropID);
         // X2b: the layers of an export keep their event region (where they
         // take the pointer), which the embedder hit-tests the export with.
         if (changed)

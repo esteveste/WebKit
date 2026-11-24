@@ -52,6 +52,7 @@ header: "ExportedLayer.h"
 }
 
 [CustomHeader] struct WebKit::ExportedLayerBackdrop {
+    uint64_t id;
     WebCore::FloatRoundedRect rect;
     Vector<WebKit::ExportedLayerFilter> filters;
 }

@@ -406,6 +406,7 @@ void AcceleratedBackingStore::renderPendingBuffer()
             pathIndex += entry.n_inner_clip_paths;
             if (layer.backdrop) {
                 entry.has_backdrop = TRUE;
+                entry.backdrop_id = layer.backdrop->id;
                 rounded(layer.backdrop->rect, entry.backdrop_rect, entry.backdrop_radii);
                 entry.n_backdrop_filters = layer.backdrop->filters.size();
                 entry.backdrop_filters = entry.n_backdrop_filters ? filters.span().subspan(filterIndex).data() : nullptr;

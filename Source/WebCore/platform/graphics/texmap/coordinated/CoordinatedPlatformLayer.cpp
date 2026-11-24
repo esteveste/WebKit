@@ -391,11 +391,12 @@ void CoordinatedPlatformLayer::setOpacity(float opacity)
     notifyCompositionRequired();
 }
 
-void CoordinatedPlatformLayer::setExportID(uint64_t exportID, uint64_t holeID, const std::optional<FloatRect>& holeContents, const FloatRoundedRect& holeClip, const FloatSize& holeRequest, const std::optional<FloatSize>& holeNatural)
+void CoordinatedPlatformLayer::setExportID(uint64_t exportID, uint64_t holeID, const std::optional<FloatRect>& holeContents, const FloatRoundedRect& holeClip, const FloatSize& holeRequest, const std::optional<FloatSize>& holeNatural, uint64_t backdropID)
 {
     assertIsHeld(m_lock);
-    if (m_exportID == exportID && m_exportHoleID == holeID && m_exportHoleContents == holeContents && m_exportHoleClip == holeClip && m_exportHoleRequest == holeRequest && m_exportHoleNatural == holeNatural)
+    if (m_exportID == exportID && m_exportHoleID == holeID && m_exportHoleContents == holeContents && m_exportHoleClip == holeClip && m_exportHoleRequest == holeRequest && m_exportHoleNatural == holeNatural && m_exportBackdropID == backdropID)
         return;
+    m_exportBackdropID = backdropID;
 
     m_exportID = exportID;
     m_exportHoleID = holeID;
@@ -1390,6 +1391,7 @@ void CoordinatedPlatformLayer::flushCompositingStateOnSkiaTarget(const OptionSet
 
         if (m_pendingChanges.contains(Change::ExportID)) {
             layer.setExportID(m_exportID);
+            layer.setExportBackdropID(m_exportBackdropID);
             layer.setExportHole(m_exportHoleID, m_exportHoleContents.value_or(FloatRect { }), m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural);
             layer.setExportBox(m_exportBoxRect);
             layer.setExportInput(m_eventRegion.region().rects());

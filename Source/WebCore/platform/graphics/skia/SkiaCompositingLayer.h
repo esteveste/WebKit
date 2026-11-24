@@ -98,6 +98,8 @@ public:
     // The tree's walk skips an exported subtree; paintExported() paints it
     // alone, in its own pixels. Nested exports are not supported.
     void setExportID(uint64_t id) { m_exportID = id; }
+    // Step 5: the name the page gave its backdrop-filter (0: none).
+    void setExportBackdropID(uint64_t id) { m_exportBackdropID = id; }
     // Step 2: a place for content the embedder draws (a window): where the
     // content goes, and its clip, in layer coordinates (0: not a hole); step
     // 3: the size its layout asks of the content, and the content's natural
@@ -194,6 +196,7 @@ public:
         // border box's rounded rect in its pixels, and its filter steps (a
         // blur's deviation in its pixels).
         struct Backdrop {
+            uint64_t id { 0 }; // the page's name for it (data-wpe-backdrop), 0: none
             FloatRoundedRect rect;
             Vector<SkiaCompositingLayerFilters::Step> steps;
         };
@@ -495,6 +498,7 @@ private:
     uint64_t m_autoExportID { 0 }; // Bruma (webkit-layers step 4): its id as an overlay, kept once given
     bool m_autoExported { false }; // exported as an overlay by this paint's table
     uint64_t m_exportHoleID { 0 }; // Bruma (webkit-layers step 2)
+    uint64_t m_exportBackdropID { 0 }; // Bruma (webkit-layers step 5)
     FloatRect m_exportHoleContents;
     FloatRoundedRect m_exportHoleClip;
     FloatSize m_exportHoleRequest;

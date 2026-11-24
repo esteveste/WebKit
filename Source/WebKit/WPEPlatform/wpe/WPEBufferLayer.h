@@ -203,6 +203,8 @@ typedef struct {
  *   for the embedder to draw: what is behind the layer on the screen, through
  *   @backdrop_filters, inside @backdrop_rect, under the layer's pixels (which
  *   do not hold it), with the layer's transform, opacity and clips
+ * @backdrop_id: the name the page gave it (data-wpe-backdrop="N"), for a
+ *   look of the embedder's own; 0: none
  * @backdrop_rect: its border box, x, y, width, height in the layer's pixels
  * @backdrop_radii: its corners' radii, as @rounded_clip_radii
  * @backdrop_filters: (array length=n_backdrop_filters): its filter chain
@@ -240,6 +242,7 @@ typedef struct {
     const WPEBufferLayerPath *inner_clip_paths;
     guint n_inner_clip_paths;
     gboolean has_backdrop;
+    guint64 backdrop_id;
     float backdrop_rect[4];
     float backdrop_radii[8];
     const WPEBufferLayerFilter *backdrop_filters;

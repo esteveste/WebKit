@@ -58,6 +58,7 @@ public:
     // content goes in this layer and its clip (0: not a hole).
     void setExportHoleID(uint64_t);
     uint64_t exportHoleID() const { return m_exportHoleID; }
+    void setExportBackdropID(uint64_t);
     void setExportHoleContents(const std::optional<FloatRect>&, const FloatRoundedRect&, const FloatSize& request, const std::optional<FloatSize>& natural);
     void setExportBox(const std::optional<FloatRect>&); // Bruma (webkit-layers X3)
 
@@ -222,6 +223,7 @@ private:
     const Ref<CoordinatedPlatformLayer> m_platformLayer;
     uint64_t m_exportID { 0 }; // Bruma (webkit-layers E1)
     uint64_t m_exportHoleID { 0 };
+    uint64_t m_exportBackdropID { 0 };
     std::optional<FloatRect> m_exportHoleContents;
     FloatRoundedRect m_exportHoleClip;
     FloatSize m_exportHoleRequest;

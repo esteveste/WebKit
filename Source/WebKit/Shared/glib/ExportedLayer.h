@@ -69,6 +69,7 @@ struct ExportedLayerFilter {
 // A backdrop-filter the embedder draws from what is behind the entry on the
 // screen: its rounded rect in the entry's pixels and its filter chain.
 struct ExportedLayerBackdrop {
+    uint64_t id { 0 }; // the page's name for it (data-wpe-backdrop), 0: none
     WebCore::FloatRoundedRect rect;
     Vector<ExportedLayerFilter> filters;
 };

@@ -671,6 +671,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.input = WTF::move(layer.input);
         if (layer.backdrop) {
             ExportedLayerBackdrop backdrop;
+            backdrop.id = layer.backdrop->id;
             backdrop.rect = layer.backdrop->rect;
             for (const auto& step : layer.backdrop->steps)
                 backdrop.filters.append({ step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur ? ExportedLayerFilterKind::Blur : ExportedLayerFilterKind::Matrix, step.values });

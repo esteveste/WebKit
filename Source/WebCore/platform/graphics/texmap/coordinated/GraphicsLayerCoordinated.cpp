@@ -289,6 +289,15 @@ void GraphicsLayerCoordinated::setExportHoleID(uint64_t holeID)
     noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
 }
 
+// Bruma (webkit-layers step 5): the name of its backdrop-filter in the table.
+void GraphicsLayerCoordinated::setExportBackdropID(uint64_t backdropID)
+{
+    if (m_exportBackdropID == backdropID)
+        return;
+    m_exportBackdropID = backdropID;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
 // Bruma (webkit-layers step 2): a hole's content rect and its clip, in this
 // layer's coordinates (set by RenderLayerBacking with its geometry), and
 // (step 3) the size its layout asks of the content and the content's natural
@@ -1203,7 +1212,7 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
         m_platformLayer->setOpacity(m_opacity);
 
     if (m_pendingChanges.contains(Change::Export))
-        m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural);
+        m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural, m_exportBackdropID);
 
     if (m_pendingChanges.contains(Change::BlendMode))
         m_platformLayer->setBlendMode(m_blendMode);
