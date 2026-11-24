@@ -304,6 +304,7 @@ void AcceleratedBackingStore::renderPendingBuffer()
         Vector<WPEBufferLayerPath> paths;
         Vector<guint8> verbs;
         Vector<float> points;
+        Vector<WPEBufferLayerFilter> filters;
         // An entry's clip paths, then its inner ones, one after the other.
         auto allPaths = [](const ExportedLayer& layer) {
             Vector<const ExportedLayerPath*> all;
@@ -318,6 +319,13 @@ void AcceleratedBackingStore::renderPendingBuffer()
                 parts.append({ { part.slot.x(), part.slot.y(), part.slot.width(), part.slot.height() }, { part.rect.x(), part.rect.y(), part.rect.width(), part.rect.height() }, part.turns });
             for (const auto& rect : layer.input)
                 input.append({ rect.x(), rect.y(), rect.width(), rect.height() });
+            if (layer.backdrop) {
+                for (const auto& filter : layer.backdrop->filters) {
+                    WPEBufferLayerFilter entry { filter.kind == ExportedLayerFilterKind::Blur ? WPE_BUFFER_LAYER_FILTER_BLUR : WPE_BUFFER_LAYER_FILTER_MATRIX, { } };
+                    std::ranges::copy(filter.values, entry.values);
+                    filters.append(entry);
+                }
+            }
             for (const auto* path : allPaths(layer)) {
                 for (auto verb : path->verbs) {
                     static_assert(static_cast<guint8>(ExportedLayerPathVerb::Close) == WPE_BUFFER_LAYER_PATH_CLOSE);
@@ -345,6 +353,7 @@ void AcceleratedBackingStore::renderPendingBuffer()
         size_t partIndex = 0;
         size_t inputIndex = 0;
         size_t pathIndex = 0;
+        size_t filterIndex = 0;
         for (const auto& layer : m_pendingLayers) {
             WPEBufferLayer entry { };
             entry.id = layer.id;
@@ -395,6 +404,13 @@ void AcceleratedBackingStore::renderPendingBuffer()
             entry.n_inner_clip_paths = layer.innerClipPaths.size();
             entry.inner_clip_paths = entry.n_inner_clip_paths ? paths.span().subspan(pathIndex).data() : nullptr;
             pathIndex += entry.n_inner_clip_paths;
+            if (layer.backdrop) {
+                entry.has_backdrop = TRUE;
+                rounded(layer.backdrop->rect, entry.backdrop_rect, entry.backdrop_radii);
+                entry.n_backdrop_filters = layer.backdrop->filters.size();
+                entry.backdrop_filters = entry.n_backdrop_filters ? filters.span().subspan(filterIndex).data() : nullptr;
+                filterIndex += entry.n_backdrop_filters;
+            }
             partIndex += entry.n_parts;
             inputIndex += entry.n_input;
             layers.append(entry);

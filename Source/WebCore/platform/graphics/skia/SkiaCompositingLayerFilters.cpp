@@ -99,6 +99,62 @@ sk_sp<SkImageFilter> create(const FilterOperations& filterOperations, SkTileMode
     return filter;
 }
 
+template<typename Matrix>
+static Step matrixStep(const Matrix& matrix)
+{
+    ColorMatrix<5, 4> full(matrix);
+    Step step;
+    std::ranges::copy(full.data(), step.values.begin());
+    return step;
+}
+
+std::optional<Vector<Step>> steps(const FilterOperations& filterOperations)
+{
+    Vector<Step> out;
+    for (const auto& filterOperation : filterOperations) {
+        switch (filterOperation->type()) {
+        case FilterOperation::Type::Grayscale:
+            out.append(matrixStep(grayscaleColorMatrix(downcast<BasicColorMatrixFilterOperation>(filterOperation.get()).amount())));
+            break;
+        case FilterOperation::Type::Sepia:
+            out.append(matrixStep(sepiaColorMatrix(downcast<BasicColorMatrixFilterOperation>(filterOperation.get()).amount())));
+            break;
+        case FilterOperation::Type::Saturate:
+            out.append(matrixStep(saturationColorMatrix(downcast<BasicColorMatrixFilterOperation>(filterOperation.get()).amount())));
+            break;
+        case FilterOperation::Type::HueRotate:
+            out.append(matrixStep(hueRotateColorMatrix(downcast<BasicColorMatrixFilterOperation>(filterOperation.get()).amount())));
+            break;
+        case FilterOperation::Type::Invert:
+            out.append(matrixStep(invertColorMatrix(downcast<BasicComponentTransferFilterOperation>(filterOperation.get()).amount())));
+            break;
+        case FilterOperation::Type::Opacity:
+            out.append(matrixStep(opacityColorMatrix(downcast<BasicComponentTransferFilterOperation>(filterOperation.get()).amount())));
+            break;
+        case FilterOperation::Type::Brightness:
+            out.append(matrixStep(brightnessColorMatrix(downcast<BasicComponentTransferFilterOperation>(filterOperation.get()).amount())));
+            break;
+        case FilterOperation::Type::Contrast:
+            out.append(matrixStep(contrastColorMatrix(downcast<BasicComponentTransferFilterOperation>(filterOperation.get()).amount())));
+            break;
+        case FilterOperation::Type::Blur: {
+            Step step;
+            step.kind = Step::Kind::Blur;
+            step.values[0] = downcast<BlurFilterOperation>(filterOperation.get()).stdDeviation();
+            out.append(step);
+            break;
+        }
+        case FilterOperation::Type::Passthrough:
+        case FilterOperation::Type::Default:
+        case FilterOperation::Type::None:
+            break;
+        default:
+            return std::nullopt;
+        }
+    }
+    return out;
+}
+
 } // namespace SkiaCompositingLayerFilters
 } // namespace WebCore
 

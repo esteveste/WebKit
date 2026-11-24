@@ -30,6 +30,9 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkRefCnt.h>
 #include <skia/core/SkTileMode.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+#include <array>
+#include <optional>
+#include <wtf/Vector.h>
 
 class SkImageFilter;
 
@@ -42,6 +45,19 @@ namespace SkiaCompositingLayerFilters {
 
 sk_sp<SkImageFilter> create(const FilterOperation&, sk_sp<SkImageFilter> input, SkTileMode blurTileMode = SkTileMode::kDecal);
 sk_sp<SkImageFilter> create(const FilterOperations&, SkTileMode blurTileMode = SkTileMode::kDecal);
+
+// Bruma (webkit-layers step 5): a filter chain as steps an embedder runs, in
+// order: a blur (values[0], its standard deviation in the layer's local
+// units), or a 5x4 colour matrix (row-major, rows r, g, b, a, each with an
+// offset in 0..1, on unpremultiplied colour and clamped after it, as Skia's
+// colour filter). The same matrices create() gives Skia.
+struct Step {
+    enum class Kind : uint8_t { Blur, Matrix };
+    Kind kind { Kind::Matrix };
+    std::array<float, 20> values { };
+};
+// Every step of the chain, or none when one has no step (drop-shadow()).
+std::optional<Vector<Step>> steps(const FilterOperations&);
 
 } // namespace SkiaCompositingLayerFilters
 } // namespace WebCore

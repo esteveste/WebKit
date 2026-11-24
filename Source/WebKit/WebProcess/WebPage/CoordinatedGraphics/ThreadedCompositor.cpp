@@ -669,6 +669,13 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.request = layer.request;
         entry.natural = layer.natural;
         entry.input = WTF::move(layer.input);
+        if (layer.backdrop) {
+            ExportedLayerBackdrop backdrop;
+            backdrop.rect = layer.backdrop->rect;
+            for (const auto& step : layer.backdrop->steps)
+                backdrop.filters.append({ step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur ? ExportedLayerFilterKind::Blur : ExportedLayerFilterKind::Matrix, step.values });
+            entry.backdrop = WTF::move(backdrop);
+        }
         m_exportPlan.append({ layer.layer, layer.toPixels, WTF::move(entry), { } });
         // A part longer than the page is wide (stored turned or not) is
         // split along its length, so every slot fits a shelf (#65).

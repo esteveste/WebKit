@@ -44,8 +44,10 @@ G_BEGIN_DECLS
  *   clip-path that is a url())
  * @WPE_BUFFER_LAYER_UNREPRESENTED_FILTER: a filter of an ancestor (or, for a hole, its own)
  * @WPE_BUFFER_LAYER_UNREPRESENTED_HOLE: a hole the layer's parts could not be cut around
- * @WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP: a backdrop-filter in an overlay,
- *   painted with only the overlay's own pixels behind it
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP: a backdrop-filter in it that
+ *   reads what is behind it, which neither its pixels nor @backdrop_filters
+ *   say (one in its subtree, not its own; or a filter with no
+ *   #WPEBufferLayerFilter, a drop-shadow())
  * @WPE_BUFFER_LAYER_UNREPRESENTED_ORDER: content the page paints above the
  *   layer (or sorts with it in a 3D rendering context) that the table's order
  *   puts below it
@@ -117,6 +119,35 @@ typedef struct {
 } WPEBufferLayerPath;
 
 /**
+ * WPEBufferLayerFilterKind:
+ * @WPE_BUFFER_LAYER_FILTER_BLUR: a Gaussian blur, its standard deviation in
+ *   values[0], in the layer's pixels; the edge of what it blurs is repeated
+ *   past it
+ * @WPE_BUFFER_LAYER_FILTER_MATRIX: a colour matrix, 5 columns by 4 rows,
+ *   row-major in values: the rows give red, green, blue and alpha from the
+ *   red, green, blue and alpha of unpremultiplied colour and an offset (in 0
+ *   to 1), clamped to 0 to 1 after it
+ *
+ * The kind of a #WPEBufferLayerFilter.
+ */
+typedef enum {
+    WPE_BUFFER_LAYER_FILTER_BLUR,
+    WPE_BUFFER_LAYER_FILTER_MATRIX
+} WPEBufferLayerFilterKind;
+
+/**
+ * WPEBufferLayerFilter:
+ * @kind: a #WPEBufferLayerFilterKind
+ * @values: its numbers, as @kind says (the rest are 0)
+ *
+ * A step of a filter chain, which runs its steps in order.
+ */
+typedef struct {
+    WPEBufferLayerFilterKind kind;
+    float values[20];
+} WPEBufferLayerFilter;
+
+/**
  * WPEBufferLayer:
  * @id: the id the page gave the layer
  * @is_hole: whether it is a place for content the embedder draws (an element
@@ -168,6 +199,14 @@ typedef struct {
  * @inner_clip_paths: (array length=n_inner_clip_paths): for a hole, paths
  *   that clip it from inside what is moved with it, in the layer's pixels
  * @n_inner_clip_paths: the number of @inner_clip_paths
+ * @has_backdrop: for contents, whether its element has a backdrop-filter
+ *   for the embedder to draw: what is behind the layer on the screen, through
+ *   @backdrop_filters, inside @backdrop_rect, under the layer's pixels (which
+ *   do not hold it), with the layer's transform, opacity and clips
+ * @backdrop_rect: its border box, x, y, width, height in the layer's pixels
+ * @backdrop_radii: its corners' radii, as @rounded_clip_radii
+ * @backdrop_filters: (array length=n_backdrop_filters): its filter chain
+ * @n_backdrop_filters: the number of @backdrop_filters
  *
  * A layer of the frame a #WPEBuffer holds, painted apart or left for the
  * embedder, which composites it with these properties. Layers come in the
@@ -200,6 +239,11 @@ typedef struct {
     float inner_rounded_clip_radii[8];
     const WPEBufferLayerPath *inner_clip_paths;
     guint n_inner_clip_paths;
+    gboolean has_backdrop;
+    float backdrop_rect[4];
+    float backdrop_radii[8];
+    const WPEBufferLayerFilter *backdrop_filters;
+    guint n_backdrop_filters;
 } WPEBufferLayer;
 
 G_END_DECLS

@@ -41,6 +41,21 @@ header: "ExportedLayer.h"
     bool evenOdd;
 }
 
+[CustomHeader] enum class WebKit::ExportedLayerFilterKind : uint8_t {
+    Blur,
+    Matrix
+}
+
+[CustomHeader] struct WebKit::ExportedLayerFilter {
+    WebKit::ExportedLayerFilterKind kind;
+    std::array<float, 20> values;
+}
+
+[CustomHeader] struct WebKit::ExportedLayerBackdrop {
+    WebCore::FloatRoundedRect rect;
+    Vector<WebKit::ExportedLayerFilter> filters;
+}
+
 [CustomHeader] struct WebKit::ExportedLayer {
     uint64_t id;
     bool isHole;
@@ -58,4 +73,5 @@ header: "ExportedLayer.h"
     std::optional<WebCore::FloatSize> natural;
     Vector<WebKit::ExportedLayerPart> parts;
     Vector<WebCore::IntRect> input;
+    std::optional<WebKit::ExportedLayerBackdrop> backdrop;
 }

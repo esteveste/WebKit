@@ -29,6 +29,7 @@
 #include <WebCore/FloatRoundedRect.h>
 #include <WebCore/IntRect.h>
 #include <WebCore/TransformationMatrix.h>
+#include <array>
 #include <wtf/Vector.h>
 
 namespace WebKit {
@@ -55,6 +56,23 @@ struct ExportedLayerPath {
     bool evenOdd { false };
 };
 
+// Bruma (webkit-layers step 5): a step of a filter chain, as
+// WPEBufferLayerFilter: a blur (values[0], a standard deviation in the
+// entry's pixels) or a 5x4 colour matrix.
+enum class ExportedLayerFilterKind : uint8_t { Blur, Matrix };
+
+struct ExportedLayerFilter {
+    ExportedLayerFilterKind kind { ExportedLayerFilterKind::Matrix };
+    std::array<float, 20> values { };
+};
+
+// A backdrop-filter the embedder draws from what is behind the entry on the
+// screen: its rounded rect in the entry's pixels and its filter chain.
+struct ExportedLayerBackdrop {
+    WebCore::FloatRoundedRect rect;
+    Vector<ExportedLayerFilter> filters;
+};
+
 struct ExportedLayer {
     uint64_t id { 0 };
     bool isHole { false }; // a place for the embedder's content; else contents painted apart
@@ -74,6 +92,7 @@ struct ExportedLayer {
     std::optional<WebCore::FloatSize> natural; // hole: the content's natural size it was laid out for
     Vector<ExportedLayerPart> parts; // contents: its pixels in the buffer
     Vector<WebCore::IntRect> input; // contents: where it takes the pointer
+    std::optional<ExportedLayerBackdrop> backdrop; // contents: its root's backdrop-filter
 };
 
 } // namespace WebKit

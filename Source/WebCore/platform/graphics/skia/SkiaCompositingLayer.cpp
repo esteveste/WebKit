@@ -245,6 +245,7 @@ void SkiaCompositingLayer::setFilters(const FilterOperations& filterOperations)
 void SkiaCompositingLayer::setBackdropFilters(const FilterOperations& filterOperations)
 {
     m_backdrop.filter = SkiaCompositingLayerFilters::create(filterOperations, SkTileMode::kClamp);
+    m_backdrop.steps = SkiaCompositingLayerFilters::steps(filterOperations);
 }
 
 void SkiaCompositingLayer::setBackdropFiltersRect(const FloatRoundedRect& clipRect)
@@ -1302,7 +1303,7 @@ void SkiaCompositingLayer::paintWithMaskAndBackdrop(SkCanvas& canvas, PaintConte
     if (!context.shouldDraw()) {
         collectGroupDamage(canvas, context);
 
-        if (m_backdrop.filter && context.paintingBackdropForLayer != this)
+        if (m_backdrop.filter && !m_backdrop.exported && context.paintingBackdropForLayer != this)
             paintBackdrop(canvas, context);
 
         paintWithBlendMode(canvas, context);
@@ -1332,7 +1333,9 @@ void SkiaCompositingLayer::paintWithMaskAndBackdrop(SkCanvas& canvas, PaintConte
             canvas.clipShader(maskShader);
     }
 
-    if (m_backdrop.filter && context.paintingBackdropForLayer != this)
+    // Bruma (webkit-layers step 5): a backdrop the table carries is the
+    // embedder's, drawn from what is behind on the screen.
+    if (m_backdrop.filter && !m_backdrop.exported && context.paintingBackdropForLayer != this)
         paintBackdrop(canvas, context);
 
     paintWithBlendMode(canvas, context);
@@ -1797,15 +1800,21 @@ void SkiaCompositingLayer::clearAutoExports()
     }
 }
 
-bool SkiaCompositingLayer::hasBackdropInSubtree() const
+// Whether a backdrop-filter in its subtree, its own aside, reads past it:
+// no backdrop root between that layer and it, it included. Painted apart,
+// such a backdrop would miss what is behind it on the screen.
+bool SkiaCompositingLayer::hasBackdropReachingOut() const
 {
-    if (m_backdrop.filter)
-        return true;
-    for (const auto& child : m_children) {
-        if (child->hasBackdropInSubtree())
-            return true;
-    }
-    return false;
+    auto reaches = [](const auto& self, const SkiaCompositingLayer& layer, bool contained) -> bool {
+        for (const auto& child : layer.m_children) {
+            if (child->m_backdrop.filter && !contained)
+                return true;
+            if (self(self, child.get(), contained || child->m_isBackdropRoot))
+                return true;
+        }
+        return false;
+    };
+    return reaches(reaches, *this, m_isBackdropRoot);
 }
 
 // Whether `p` is inside rounded rect `r`, to within `slack` pixels.
@@ -1949,7 +1958,11 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // Step 4: painted after a hole, outside every export, with no export or
     // hole in it: an overlay, exported whole (as a mark would).
     m_autoExported = false;
-    const bool automatic = walk.afterHole && !ancestry.inExport && isVisible() && !hasExportInSubtree();
+    m_backdrop.exported = false;
+    // Step 5: one with a backdrop-filter in it that reads past it is not
+    // exported whole; its layers are candidates in turn, until that backdrop
+    // is its overlay's own (what is behind an overlay is on the screen).
+    const bool automatic = walk.afterHole && !ancestry.inExport && isVisible() && !hasExportInSubtree() && !hasBackdropReachingOut();
     if (automatic) {
         static std::atomic<uint64_t> s_lastAutoExportID { 0 };
         if (!m_autoExportID)
@@ -2064,11 +2077,27 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     forChildren.inExport = this;
     for (auto& child : m_children)
         child->collectExported(holes, forChildren, walk, deviceScale);
-    // An overlay painted alone: a backdrop-filter in it sees only its own
-    // pixels (step 5 draws it from the screen), and a 3D rendering context
-    // an ancestor establishes, which it shares with the page, is no longer
-    // sorted with it (one it establishes itself is painted whole).
-    if (automatic && hasBackdropInSubtree())
+    // Step 5: its own backdrop-filter reads what is behind it on the
+    // screen: left unpainted, and said, for the embedder to draw. One in its
+    // subtree that reads past it (in a marked export: overlays are split at
+    // them) would see only the export's pixels. A 3D rendering context an
+    // ancestor establishes, which an overlay shares with the page, is no
+    // longer sorted with it (one it establishes itself is painted whole).
+    if (m_backdrop.filter) {
+        if (m_backdrop.steps) {
+            Exported::Backdrop backdrop;
+            backdrop.rect = mapAxisAligned(TransformationMatrix().scale(deviceScale), m_backdrop.clipRect);
+            backdrop.steps = *m_backdrop.steps;
+            for (auto& step : backdrop.steps) {
+                if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
+                    step.values[0] *= deviceScale;
+            }
+            entry.backdrop = WTF::move(backdrop);
+            m_backdrop.exported = true;
+        } else
+            entry.unrepresented.add(Unrepresented::Backdrop);
+    }
+    if (hasBackdropReachingOut())
         entry.unrepresented.add(Unrepresented::Backdrop);
     if (automatic && m_parent && m_parent->m_preserves3D)
         entry.unrepresented.add(Unrepresented::Order);

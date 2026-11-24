@@ -72,6 +72,7 @@ struct _WPEBufferPrivate {
     Vector<WPEBufferLayerPath> layerPaths;
     Vector<guint8> pathVerbs;
     Vector<float> pathPoints;
+    Vector<WPEBufferLayerFilter> layerFilters;
 };
 
 WEBKIT_DEFINE_ABSTRACT_TYPE(WPEBuffer, wpe_buffer, G_TYPE_OBJECT)
@@ -453,6 +454,7 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
     priv->layerPaths.clear();
     priv->pathVerbs.clear();
     priv->pathPoints.clear();
+    priv->layerFilters.clear();
     if (!layersCount)
         return;
     // Everything copied first, then pointed into (the vectors no longer grow).
@@ -462,6 +464,8 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
             priv->layerParts.append(unsafeMakeSpan(layer.parts, layer.n_parts));
         if (layer.n_input)
             priv->layerInput.append(unsafeMakeSpan(layer.input, layer.n_input));
+        if (layer.n_backdrop_filters)
+            priv->layerFilters.append(unsafeMakeSpan(layer.backdrop_filters, layer.n_backdrop_filters));
         // Its clip paths, then its inner ones.
         for (auto [list, count] : { std::pair { layer.clip_paths, layer.n_clip_paths }, std::pair { layer.inner_clip_paths, layer.n_inner_clip_paths } }) {
             if (!count)
@@ -486,6 +490,7 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
     size_t parts = 0;
     size_t input = 0;
     size_t paths = 0;
+    size_t filters = 0;
     for (const auto& layer : source) {
         auto copy = layer;
         copy.parts = layer.n_parts ? priv->layerParts.span().subspan(parts).data() : nullptr;
@@ -494,6 +499,8 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
         paths += layer.n_clip_paths;
         copy.inner_clip_paths = layer.n_inner_clip_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
         paths += layer.n_inner_clip_paths;
+        copy.backdrop_filters = layer.n_backdrop_filters ? priv->layerFilters.span().subspan(filters).data() : nullptr;
+        filters += layer.n_backdrop_filters;
         parts += layer.n_parts;
         input += layer.n_input;
         priv->layers.append(copy);

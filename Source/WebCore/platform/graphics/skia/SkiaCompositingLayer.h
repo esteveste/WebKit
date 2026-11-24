@@ -37,6 +37,7 @@
 #include "IntRect.h"
 #include "IntSize.h"
 #include "SkiaCompositingLayer3DRenderingContext.h"
+#include "SkiaCompositingLayerFilters.h"
 #include "SkiaCompositingLayerImageSetBatch.h"
 #include "SkiaCompositingLayerOverlapRegions.h"
 #include "SkiaDamageRegion.h"
@@ -188,6 +189,15 @@ public:
         // Contents (X2b): where its subtree takes the pointer, its layers'
         // event regions.
         Vector<IntRect, 1> input;
+        // Contents (step 5): its root's backdrop-filter, left unpainted for
+        // the embedder to draw from what is behind it on the screen: its
+        // border box's rounded rect in its pixels, and its filter steps (a
+        // blur's deviation in its pixels).
+        struct Backdrop {
+            FloatRoundedRect rect;
+            Vector<SkiaCompositingLayerFilters::Step> steps;
+        };
+        std::optional<Backdrop> backdrop;
     };
     // Clips down the walk, each in its layer's space with that space's matrix
     // to the page.
@@ -244,7 +254,7 @@ private:
     void collectExported(Vector<Exported>&, const ExportAncestry&, ExportWalk&, float deviceScale);
     bool hasExportInSubtree() const;
     void clearAutoExports();
-    bool hasBackdropInSubtree() const;
+    bool hasBackdropReachingOut() const;
     IntRect exportedBounds(const TransformationMatrix& toPixels);
     Vector<IntRect, 4> exportedParts(const IntRect& bounds, const std::optional<FloatRect>& hole);
     std::optional<Damage> exportedDamage(const IntRect& bounds, const TransformationMatrix& toPixels);
@@ -524,6 +534,11 @@ private:
     struct {
         sk_sp<SkImageFilter> filter;
         FloatRoundedRect clipRect;
+        // Bruma (webkit-layers step 5): the chain as an embedder's steps
+        // (none: a step it cannot run), and whether this paint's table
+        // carries it, so the export's own paint leaves it out.
+        std::optional<Vector<SkiaCompositingLayerFilters::Step>> steps;
+        bool exported { false };
     } m_backdrop;
     bool m_isBackdropRoot { false };
     bool m_shouldBlend { false };
