@@ -2027,27 +2027,36 @@ std::optional<SkiaCompositingLayer::Exported::FixedImage> SkiaCompositingLayer::
     if (!m_exportFixedImagePaint || !m_imageBackingStore || unsaid || !isAxisAligned(toExport))
         return std::nullopt;
     auto* buffer = m_imageBackingStore->buffer();
-    auto image = buffer ? buffer->skiaImage() : nullptr;
+    auto image = m_exportFixedImageFiltered ? m_exportFixedImageFiltered : buffer ? buffer->skiaImage() : nullptr;
     if (!image)
         return std::nullopt;
-    auto clip = mapAxisAligned(toExport, m_exportFixedImageClip);
+    // #90: under a filter that spreads, the clips must keep the box's edge,
+    // where it spreads, out of sight; they clip it, not the box's own.
+    std::optional<FloatRoundedRect> clip;
+    if (!m_exportFixedImageExact)
+        clip = mapAxisAligned(toExport, m_exportFixedImageClip);
     for (const auto& [rect, clipMatrix] : innerClips) {
         auto clipToExport = exportToPixels;
         clipToExport.multiply(onPlane(clipMatrix));
         if (!isAxisAligned(clipToExport))
             return std::nullopt;
-        auto both = intersectRounded(clip, mapAxisAligned(clipToExport, rect));
+        auto mapped = mapAxisAligned(clipToExport, rect);
+        auto both = clip ? intersectRounded(*clip, mapped) : std::optional { mapped };
         if (!both)
             return std::nullopt;
         clip = *both;
     }
+    if (!clip)
+        return std::nullopt;
+    if (m_exportFixedImageExact && !mapAxisAligned(toExport, FloatRoundedRect(*m_exportFixedImageExact)).rect().contains(clip->rect()))
+        return std::nullopt;
     Exported::FixedImage fixed;
     fixed.image = WTF::move(image);
     fixed.paint = *m_exportFixedImagePaint;
     fixed.paint.scale(deviceScale);
     fixed.tile = m_exportFixedImageTile;
     fixed.tile.scale(deviceScale);
-    fixed.clip = clip;
+    fixed.clip = *clip;
     // No more of it than a tile on the page shows.
     fixed.stored = IntSize(std::min<int>(fixed.image->width(), std::ceil(fixed.tile.width())), std::min<int>(fixed.image->height(), std::ceil(fixed.tile.height())));
     if (fixed.stored.isEmpty())

@@ -90,6 +90,7 @@
 #include "RenderModel.h"
 #include "RenderSVGHiddenContainer.h"
 #include "RenderSVGModelObject.h"
+#include "RenderText.h"
 #include "RenderTheme.h"
 #include "RenderVideo.h"
 #include "RenderView.h"
@@ -112,6 +113,16 @@
 #include <wtf/text/StringToIntegerConversion.h>
 #if USE(COORDINATED_GRAPHICS)
 #include "GraphicsLayerCoordinated.h"
+#endif
+#if USE(COORDINATED_GRAPHICS) && USE(SKIA)
+#include "NativeImage.h"
+#include "SkiaCompositingLayerFilters.h"
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkCanvas.h>
+#include <skia/core/SkImage.h>
+#include <skia/core/SkImageFilter.h>
+#include <skia/core/SkShader.h>
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #endif
 
 #if ENABLE(FULLSCREEN_API)
@@ -1060,7 +1071,8 @@ static bool exportLayersEnabled()
 static bool isInMarkedExport(const RenderElement& renderer)
 {
     static MainThreadNeverDestroyed<const AtomString> exportAttribute("data-wpe-export"_s);
-    for (RefPtr element = renderer.element() ? renderer.element() : renderer.generatingElement(); element; element = element->parentElement()) {
+    // (A pseudo-element's own node has no parent: its host is where to start.)
+    for (RefPtr element = renderer.generatingElement(); element; element = element->parentElement()) {
         if (element->hasAttribute(exportAttribute.get()))
             return true;
     }
@@ -1085,6 +1097,39 @@ bool requiresCompositingForExportedFixedBackground(const RenderLayerModelObject&
     return isInMarkedExport(renderer);
 }
 
+// Bruma (#90): the filter on a box whose fixed background the table
+// carries: none, or one the table can draw once into the picture, blurs and
+// colour matrices (the steps of a backdrop's chain), on a box with nothing
+// in it, so that it filters the background alone (Mica: the wallpaper where
+// the window is, blurred, as `filter: blur()` over a fixed background says).
+static std::optional<FilterOperations> carriedFixedBackgroundFilter(const RenderElement& renderer)
+{
+    const auto& style = renderer.style();
+    if (style.filter().isNone())
+        return FilterOperations { };
+#if USE(COORDINATED_GRAPHICS) && USE(SKIA)
+    if (style.filter().hasReferenceFilter())
+        return std::nullopt;
+    // Nothing in it but empty text (a ::before's `content: ''`).
+    for (CheckedPtr child = renderer.firstChild(); child; child = child->nextSibling()) {
+        auto* text = dynamicDowncast<RenderText>(*child);
+        if (!text || !text->text().isEmpty())
+            return std::nullopt;
+    }
+    auto filters = Style::toPlatform(style.filter(), style);
+    if (!SkiaCompositingLayerFilters::steps(filters))
+        return std::nullopt;
+    return filters;
+#else
+    return std::nullopt;
+#endif
+}
+
+static bool isCarriedFixedBackgroundFilter(const RenderElement& renderer)
+{
+    return !!carriedFixedBackgroundFilter(renderer);
+}
+
 // Bruma (webkit-layers step 5): whether the box's background is an image
 // the table carries fixed to the page: layers of bitmaps or gradients, all
 // fixed and tiled alike, clipped to its border or padding box (rounded by
@@ -1104,7 +1149,7 @@ static bool isExportedFixedBackgroundImage(const RenderElement& renderer)
     const auto& layers = style.backgroundLayers();
     if (style.visitedDependentBackgroundColorApplyingColorFilter().isVisible())
         return false;
-    if (style.border().hasVisibleBorder() || style.hasOutline() || style.hasUsedAppearance() || !style.boxShadow().isNone() || !style.filter().isNone())
+    if (style.border().hasVisibleBorder() || style.hasOutline() || style.hasUsedAppearance() || !style.boxShadow().isNone() || !isCarriedFixedBackgroundFilter(renderer))
         return false;
     if (!Style::imagesAreLoaded(layers, renderer))
         return false;
@@ -1199,6 +1244,86 @@ static RefPtr<Image> exportedFixedBackgroundImage(const RenderElement& renderer,
     drawn.get().append({ WTF::move(images), tileSize, deviceScaleFactor, *native });
     return BitmapImage::create(native.releaseNonNull());
 }
+
+#if USE(COORDINATED_GRAPHICS) && USE(SKIA)
+// Bruma (#90): a fixed background under a filter, as the table carries it:
+// its picture (`picture`, one tile of it) repeated as the layer repeats it
+// across the area its tiles cover on the page (`area`; nothing outside it:
+// WebKit paints a fixed background only in the viewport), then filtered
+// once over that area grown by the filter's outsets (`whole`), where a blur
+// spreads; all in CSS pixels of the page. What a box showing it paints
+// wherever the box reaches past the blur's spread. Stored at the device
+// scale, or smaller under a large blur: 4 pixels to the blur's standard
+// deviation, the scale Skia's GPU blur runs at (it draws down to a sigma of
+// 4 and back up), so the stored picture loses nothing the blur kept. Kept
+// while a layer shows it, shared by every box showing the same (every
+// window's Mica: one picture).
+static RefPtr<NativeImage> exportedFilteredFixedBackground(Image& picture, const FloatRect& tile, const FloatRect& area, const FloatRect& whole, FillRepeat repeatX, FillRepeat repeatY, const FilterOperations& filters, float deviceScaleFactor)
+{
+    RefPtr source = picture.currentNativeImage();
+    if (!source || tile.isEmpty())
+        return nullptr;
+    float sigma = 0;
+    if (auto steps = SkiaCompositingLayerFilters::steps(filters)) {
+        for (const auto& step : *steps) {
+            if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
+                sigma = std::max(sigma, step.values[0]);
+        }
+    } else
+        return nullptr;
+    const float scale = sigma * deviceScaleFactor > 4 ? 4 / sigma : deviceScaleFactor;
+    const auto pixels = expandedIntSize(whole.size().scaled(scale));
+    if (pixels.isEmpty())
+        return nullptr;
+    struct Drawn {
+        Ref<NativeImage> source;
+        FloatRect tile;
+        FloatRect area;
+        FloatRect whole;
+        FillRepeat repeatX;
+        FillRepeat repeatY;
+        FilterOperations filters;
+        float scale;
+        Ref<NativeImage> image;
+    };
+    static MainThreadNeverDestroyed<Vector<Drawn>> drawn;
+    drawn.get().removeAllMatching([](const Drawn& entry) {
+        return entry.image->hasOneRef();
+    });
+    for (const auto& entry : drawn.get()) {
+        if (entry.source.ptr() == source.get() && entry.tile == tile && entry.area == area && entry.whole == whole && entry.repeatX == repeatX && entry.repeatY == repeatY && entry.filters == filters && entry.scale == scale)
+            return entry.image.copyRef();
+    }
+    RefPtr buffer = ImageBuffer::create(FloatSize(pixels), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8);
+    if (!buffer)
+        return nullptr;
+    auto* canvas = buffer->context().platformContext();
+    if (!canvas)
+        return nullptr;
+    const auto& image = source->platformImage();
+    const auto mode = [](FillRepeat repeat) {
+        return repeat == FillRepeat::NoRepeat ? SkTileMode::kDecal : SkTileMode::kRepeat;
+    };
+    SkMatrix toTile = SkMatrix::Translate(tile.x(), tile.y());
+    toTile.preScale(tile.width() / image->width(), tile.height() / image->height());
+    SkPaint tiles;
+    tiles.setShader(image->makeShader(mode(repeatX), mode(repeatY), SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear), &toTile));
+    SkPaint filter;
+    filter.setImageFilter(SkiaCompositingLayerFilters::create(filters));
+    canvas->save();
+    canvas->scale(scale, scale);
+    canvas->translate(-whole.x(), -whole.y());
+    canvas->saveLayer(nullptr, &filter);
+    canvas->drawRect(SkRect(area), tiles);
+    canvas->restore();
+    canvas->restore();
+    RefPtr native = ImageBuffer::sinkIntoNativeImage(WTF::move(buffer));
+    if (!native)
+        return nullptr;
+    drawn.get().append({ source.releaseNonNull(), tile, area, whole, repeatX, repeatY, filters, scale, *native });
+    return native;
+}
+#endif
 
 bool RenderLayerBacking::shouldClipCompositedBounds() const
 {
@@ -3713,7 +3838,39 @@ static void updateExportedFixedBackgroundImage(RenderLayerBacking& backing, Rend
         paint.moveBy(FloatPoint(origin));
         FloatRect tile(FloatPoint(onPage.destinationRect.location() - onPage.phase), FloatSize(onPage.tileSize));
         tile.moveBy(FloatPoint(origin));
-        layer->setExportFixedImage(paint, tile, clip);
+        auto filters = carriedFixedBackgroundFilter(box);
+        if (!filters || filters->isEmpty()) {
+            layer->setExportFixedImage(paint, tile, clip);
+            return;
+        }
+#if USE(SKIA)
+        // Bruma (#90): under a filter, one picture: the tiles filtered once,
+        // over their area grown by the filter's spread. The box shows it as
+        // CSS does only where the spread stays inside the box (nearer its
+        // edge the blur fades into what is outside it), so its clip is the
+        // clips between it and its export, which must lie inside its border
+        // box less the spread and its corners (`exact`): the box larger than
+        // what shows it, as the web's frosted background is written.
+        const auto outsets = filters->outsets();
+        FloatRect whole(paint.x() - outsets.left(), paint.y() - outsets.top(), paint.width() + outsets.left() + outsets.right(), paint.height() + outsets.top() + outsets.bottom());
+        RefPtr filtered = image ? exportedFilteredFixedBackground(*image, tile, paint, whole, backgroundLayer.repeat().x(), backgroundLayer.repeat().y(), *filters, deviceScaleFactor) : nullptr;
+        if (!filtered) {
+            layer->setExportFixedImage(std::nullopt, { }, FloatRoundedRect { });
+            return;
+        }
+        // A filter that does not spread (colours alone) is clipped as the
+        // background is, by the box's corners.
+        std::optional<FloatRect> exact;
+        if (!outsets.isZero()) {
+            const auto& radii = clip.radii();
+            const float corner = std::max({ radii.topLeft().maxDimension(), radii.topRight().maxDimension(), radii.bottomLeft().maxDimension(), radii.bottomRight().maxDimension() });
+            exact = clip.rect();
+            exact->contract(FloatBoxExtent(outsets.top() + corner, outsets.right() + corner, outsets.bottom() + corner, outsets.left() + corner));
+        }
+        layer->setExportFixedImage(whole, whole, clip, WTF::move(filtered), exact);
+#else
+        layer->setExportFixedImage(std::nullopt, { }, FloatRoundedRect { });
+#endif
     }
 #else
     UNUSED_PARAM(deviceScaleFactor);

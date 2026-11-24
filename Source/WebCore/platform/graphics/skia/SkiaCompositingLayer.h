@@ -104,11 +104,16 @@ public:
     // table carries: the area its tiles cover and one tile, in CSS pixels of
     // the page, and its clip in layer coordinates (none: not one); and, on an
     // export, whether a fixed background in it is painted with its pixels.
-    void setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip, bool unhandled)
+    // #90: under a filter, the picture filtered once (`filtered`), and when
+    // the filter spreads, the area the clips must lie in for it to be what
+    // CSS shows (`exact`, in layer coordinates).
+    void setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip, const sk_sp<SkImage>& filtered, const std::optional<FloatRect>& exact, bool unhandled)
     {
+        m_exportFixedImageExact = exact;
         m_exportFixedImagePaint = paint;
         m_exportFixedImageTile = tile;
         m_exportFixedImageClip = clip;
+        m_exportFixedImageFiltered = filtered;
         m_exportFixedUnhandled = unhandled;
     }
     // Step 2: a place for content the embedder draws (a window): where the
@@ -543,6 +548,8 @@ private:
     std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
     FloatRect m_exportFixedImageTile;
     FloatRoundedRect m_exportFixedImageClip;
+    sk_sp<SkImage> m_exportFixedImageFiltered; // Bruma (#90)
+    std::optional<FloatRect> m_exportFixedImageExact;
     bool m_exportFixedUnhandled { false };
     bool m_exportFixedImageExported { false }; // this paint's table carries it: not in the export's pixels
     bool m_exportStartsGlass { false }; // its backdrop-filter starts a segment of its export

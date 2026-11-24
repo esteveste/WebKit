@@ -64,7 +64,10 @@ public:
     // Step 5: its contents image is a background fixed to the page, which the
     // table carries: the area its tiles cover and one tile, in CSS pixels of
     // the page, and its clip in this layer's coordinates (none: not one).
-    void setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip);
+    // #90: under a filter, the picture filtered once (`filtered`), and when
+    // the filter spreads, the area the clips must lie in for it to be what
+    // CSS shows (`exact`, this layer's coordinates).
+    void setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip, RefPtr<NativeImage>&& filtered = nullptr, const std::optional<FloatRect>& exact = std::nullopt);
     bool hasExportFixedImage() const { return !!m_exportFixedImagePaint; }
     // Step 5: on an export, a fixed background in it painted with its pixels.
     void setExportFixedUnhandled(bool);
@@ -239,6 +242,8 @@ private:
     std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
     FloatRect m_exportFixedImageTile;
     FloatRoundedRect m_exportFixedImageClip;
+    RefPtr<NativeImage> m_exportFixedImageFiltered; // Bruma (#90)
+    std::optional<FloatRect> m_exportFixedImageExact;
     bool m_exportFixedUnhandled { false };
     EnumSet<Change> m_pendingChanges;
     bool m_hasDescendantsWithPendingChanges { false };

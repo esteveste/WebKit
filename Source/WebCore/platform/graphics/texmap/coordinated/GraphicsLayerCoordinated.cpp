@@ -325,13 +325,15 @@ void GraphicsLayerCoordinated::setExportBox(const std::optional<FloatRect>& box)
 
 // Bruma (webkit-layers step 5): a fixed background image the table carries
 // (set by RenderLayerBacking with its contents).
-void GraphicsLayerCoordinated::setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip)
+void GraphicsLayerCoordinated::setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip, RefPtr<NativeImage>&& filtered, const std::optional<FloatRect>& exact)
 {
-    if (m_exportFixedImagePaint == paint && (!paint || (m_exportFixedImageTile == tile && m_exportFixedImageClip == clip)))
+    if (m_exportFixedImagePaint == paint && (!paint || (m_exportFixedImageTile == tile && m_exportFixedImageClip == clip && m_exportFixedImageFiltered == filtered && m_exportFixedImageExact == exact)))
         return;
+    m_exportFixedImageExact = exact;
     m_exportFixedImagePaint = paint;
     m_exportFixedImageTile = tile;
     m_exportFixedImageClip = clip;
+    m_exportFixedImageFiltered = WTF::move(filtered);
     noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
 }
 
@@ -1233,7 +1235,8 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
 
     if (m_pendingChanges.contains(Change::Export)) {
         m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural, m_exportBackdropID);
-        m_platformLayer->setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, m_exportFixedUnhandled);
+        PlatformImagePtr filtered = m_exportFixedImageFiltered ? m_exportFixedImageFiltered->platformImage() : PlatformImagePtr { };
+        m_platformLayer->setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, WTF::move(filtered), m_exportFixedImageExact, m_exportFixedUnhandled);
     }
 
     if (m_pendingChanges.contains(Change::BlendMode))
