@@ -1762,6 +1762,12 @@ struct SkiaCompositingLayer::ExportAncestry {
     const ExportSegments* exportSegments { nullptr };
     Vector<std::optional<Exported::Backdrop>>* exportGlass { nullptr };
     Vector<std::optional<Exported::FixedImage>>* exportImages { nullptr };
+    // #101: a backdrop root above it (a clip-path, an opacity, a filter, a
+    // blend mode or a mask of an ancestor): a glass under it reads what that
+    // root paints, not what is on the screen. And whether one is above the
+    // export it is in.
+    bool belowBackdropRoot { false };
+    bool exportBelowBackdropRoot { false };
 };
 
 // Step 5: an export's subtree in paint order, split at each backdrop-filter
@@ -2178,7 +2184,8 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // box where they hold it, else its own clip, and its own opacity. None
     // (the table cannot say it, a check fails): a filter with no step, a map
     // that turns or stretches it, a mask image, a 3D rendering context it is
-    // sorted in, or a clip under a projection.
+    // sorted in, a clip under a projection, or (#101) a backdrop root above
+    // its export, whose content it reads rather than the screen.
     if (ancestry.exportSegments && m_exportSegment && ancestry.exportSegments->glass[m_exportSegment - 1] == this) {
         auto& glass = (*ancestry.exportGlass)[m_exportSegment - 1];
         glass = std::nullopt;
@@ -2198,7 +2205,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         toExport.multiply(onPlane(m_transforms.combined));
         const auto unit = toExport.mapRect(FloatRect(0, 0, 1, 1));
         const bool plain = m_backdrop.steps && isAxisAligned(toExport) && std::abs(unit.width() - unit.height()) <= 1e-3f * unit.width()
-            && !(m_mask && !m_mask->m_clipPath) && !sharesAncestor3DRenderingContext();
+            && !(m_mask && !m_mask->m_clipPath) && !sharesAncestor3DRenderingContext() && !ancestry.exportBelowBackdropRoot;
         if (plain) {
             Exported::Backdrop backdrop;
             backdrop.rect = mapAxisAligned(toExport, m_backdrop.clipRect);
@@ -2265,6 +2272,8 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
 
     // Its clip of its children, as paintSelfAndChildren() applies it.
     ExportAncestry forChildren = own;
+    // #101: its children's glass reads what it paints.
+    forChildren.belowBackdropRoot |= m_isBackdropRoot;
     auto& childClips = moved ? forChildren.innerClips : forChildren.clips;
     const bool contentsRectClipsDescendants = !m_preserves3D && m_contentsRectClipsDescendants && (m_contentsClippingRect.hasNonZeroRadii() || !m_contentsClippingRect.rect().contains(m_contentsRect));
     if (contentsRectClipsDescendants)
@@ -2307,6 +2316,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     Vector<Exported> holes;
     forChildren.inExport = this;
     forChildren.exportToPixels = entry.toPixels;
+    forChildren.exportBelowBackdropRoot = ancestry.belowBackdropRoot;
     forChildren.exportSegments = &segments;
     forChildren.exportGlass = &glass;
     forChildren.exportImages = &images;
@@ -2319,11 +2329,12 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // ancestor establishes, which an overlay shares with the page, is no
     // longer sorted with it (one it establishes itself is painted whole).
     // #95: its own clip-path clips its glass too (its opacity is the
-    // entry's); a mask image does not go in the table.
+    // entry's); a mask image does not go in the table. #101: under a
+    // backdrop root above it, it reads that root's content, not the screen.
     if (m_backdrop.filter) {
         Exported::Backdrop backdrop;
         backdrop.rect = mapAxisAligned(TransformationMatrix().scale(deviceScale), m_backdrop.clipRect);
-        if (m_backdrop.steps && !(m_mask && !m_mask->m_clipPath) && foldGlassClips(backdrop, own.innerClips, own.innerClipPaths, entry.toPixels)) {
+        if (m_backdrop.steps && !(m_mask && !m_mask->m_clipPath) && !ancestry.belowBackdropRoot && foldGlassClips(backdrop, own.innerClips, own.innerClipPaths, entry.toPixels)) {
             backdrop.id = m_exportBackdropID;
             backdrop.steps = *m_backdrop.steps;
             for (auto& step : backdrop.steps) {

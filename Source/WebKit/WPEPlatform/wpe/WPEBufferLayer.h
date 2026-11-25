@@ -48,7 +48,9 @@ G_BEGIN_DECLS
  *   reads what is behind it, which neither its pixels nor @backdrop_filters
  *   say (a filter with no #WPEBufferLayerFilter, a drop-shadow(); glass in
  *   an export that its map turns or stretches, or that has a mask image of
- *   its own; an export split at its glass under a group effect)
+ *   its own; glass under a backdrop root above its layer, whose content it
+ *   reads rather than what is behind on the screen; an export split at its
+ *   glass under a group effect)
  * @WPE_BUFFER_LAYER_UNREPRESENTED_ORDER: content the page paints above the
  *   layer (or sorts with it in a 3D rendering context) that the table's order
  *   puts below it
