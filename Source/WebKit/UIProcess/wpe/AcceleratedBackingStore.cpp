@@ -305,13 +305,22 @@ void AcceleratedBackingStore::renderPendingBuffer()
         Vector<guint8> verbs;
         Vector<float> points;
         Vector<WPEBufferLayerFilter> filters;
-        // An entry's clip paths, then its inner ones, one after the other.
+        // An entry's clip paths, then its inner ones, its glass's and its
+        // fixed background's, one after the other.
         auto allPaths = [](const ExportedLayer& layer) {
             Vector<const ExportedLayerPath*> all;
             for (const auto& path : layer.clipPaths)
                 all.append(&path);
             for (const auto& path : layer.innerClipPaths)
                 all.append(&path);
+            if (layer.backdrop) {
+                for (const auto& path : layer.backdrop->clipPaths)
+                    all.append(&path);
+            }
+            if (layer.image) {
+                for (const auto& path : layer.image->clipPaths)
+                    all.append(&path);
+            }
             return all;
         };
         for (const auto& layer : m_pendingLayers) {
@@ -411,6 +420,14 @@ void AcceleratedBackingStore::renderPendingBuffer()
                 entry.n_backdrop_filters = layer.backdrop->filters.size();
                 entry.backdrop_filters = entry.n_backdrop_filters ? filters.span().subspan(filterIndex).data() : nullptr;
                 filterIndex += entry.n_backdrop_filters;
+                if (layer.backdrop->clip) {
+                    entry.backdrop_clip.has_rect = TRUE;
+                    rounded(*layer.backdrop->clip, entry.backdrop_clip.rect, entry.backdrop_clip.radii);
+                }
+                entry.backdrop_clip.n_paths = layer.backdrop->clipPaths.size();
+                entry.backdrop_clip.paths = entry.backdrop_clip.n_paths ? paths.span().subspan(pathIndex).data() : nullptr;
+                pathIndex += entry.backdrop_clip.n_paths;
+                entry.backdrop_opacity = layer.backdrop->opacity;
             }
             if (layer.image) {
                 const auto& image = *layer.image;
@@ -422,7 +439,11 @@ void AcceleratedBackingStore::renderPendingBuffer()
                 std::ranges::copy(paint, entry.image_rect);
                 const float tile[4] = { image.tile.x(), image.tile.y(), image.tile.width(), image.tile.height() };
                 std::ranges::copy(tile, entry.image_tile);
-                rounded(image.clip, entry.image_clip, entry.image_clip_radii);
+                entry.image_clip.has_rect = TRUE;
+                rounded(image.clip, entry.image_clip.rect, entry.image_clip.radii);
+                entry.image_clip.n_paths = image.clipPaths.size();
+                entry.image_clip.paths = entry.image_clip.n_paths ? paths.span().subspan(pathIndex).data() : nullptr;
+                pathIndex += entry.image_clip.n_paths;
             }
             partIndex += entry.n_parts;
             inputIndex += entry.n_input;

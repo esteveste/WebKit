@@ -2017,12 +2017,57 @@ static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, con
     resolveExportedClips(entry, clips, clipPaths, &entry.clip, entry.roundedClip, entry.clipPaths);
 }
 
+// #95: a glass's clips from inside its export (the overflow clips between
+// them, its own clip-path), each with its matrix to the page, through
+// `exportToPixels`: one that holds its box (rounding its corners at most)
+// is folded into the box; any other is the glass's own clip (`clip`, then
+// `paths`), through which it shows: CSS filters the backdrop over the
+// border box, then clips it with the rest of the element. False: a clip
+// under a projection the export does not share.
+static bool foldGlassClips(SkiaCompositingLayer::Exported::Backdrop& glass, const SkiaCompositingLayer::ExportClips& innerClips, const SkiaCompositingLayer::ExportClipPaths& innerClipPaths, const TransformationMatrix& exportToPixels)
+{
+    auto same = [](const FloatRect& a, const FloatRect& b) {
+        return std::abs(a.x() - b.x()) < 0.01f && std::abs(a.y() - b.y()) < 0.01f && std::abs(a.maxX() - b.maxX()) < 0.01f && std::abs(a.maxY() - b.maxY()) < 0.01f;
+    };
+    for (const auto& [rect, clipMatrix] : innerClips) {
+        auto toExport = exportToPixels;
+        toExport.multiply(onPlane(clipMatrix));
+        if (!isAxisAligned(toExport)) {
+            if (!isAffine(toExport))
+                return false;
+            glass.clipPaths.append(SkPath::RRect(SkRRect(rect)).makeTransform(SkM44(toExport).asM33()));
+            continue;
+        }
+        auto mapped = mapAxisAligned(toExport, rect);
+        if (auto both = intersectRounded(glass.rect, mapped); both && same(both->rect(), glass.rect.rect())) {
+            glass.rect = *both;
+            continue;
+        }
+        if (!glass.clip) {
+            glass.clip = mapped;
+            continue;
+        }
+        if (auto folded = intersectRounded(*glass.clip, mapped))
+            glass.clip = *folded;
+        else
+            glass.clipPaths.append(SkPath::RRect(SkRRect(mapped)));
+    }
+    for (const auto& [path, clipMatrix] : innerClipPaths) {
+        auto toExport = exportToPixels;
+        toExport.multiply(onPlane(clipMatrix));
+        if (!isAffine(toExport))
+            return false;
+        glass.clipPaths.append(path.makeTransform(SkM44(toExport).asM33()));
+    }
+    return true;
+}
+
 // Step 5: its fixed background image as the table carries it, `toExport`
 // from its local space to its export's pixels, inside the clips between them
 // (`innerClips`, each with its matrix to the page); none when the table
 // cannot say it (`unsaid`: what of its own it cannot; a map that turns or
 // stretches it, a clip that is not a rounded rect with it).
-std::optional<SkiaCompositingLayer::Exported::FixedImage> SkiaCompositingLayer::exportedFixedImage(const TransformationMatrix& toExport, const ExportClips& innerClips, const TransformationMatrix& exportToPixels, bool unsaid, float deviceScale) const
+std::optional<SkiaCompositingLayer::Exported::FixedImage> SkiaCompositingLayer::exportedFixedImage(const TransformationMatrix& toExport, const ExportClips& innerClips, const ExportClipPaths& innerClipPaths, const TransformationMatrix& exportToPixels, bool unsaid, float deviceScale) const
 {
     if (!m_exportFixedImagePaint || !m_imageBackingStore || unsaid || !isAxisAligned(toExport))
         return std::nullopt;
@@ -2035,16 +2080,31 @@ std::optional<SkiaCompositingLayer::Exported::FixedImage> SkiaCompositingLayer::
     std::optional<FloatRoundedRect> clip;
     if (!m_exportFixedImageExact)
         clip = mapAxisAligned(toExport, m_exportFixedImageClip);
+    // #95: a clip that is not one rounded rect with it is a path.
+    Vector<SkPath> paths;
     for (const auto& [rect, clipMatrix] : innerClips) {
         auto clipToExport = exportToPixels;
         clipToExport.multiply(onPlane(clipMatrix));
-        if (!isAxisAligned(clipToExport))
-            return std::nullopt;
+        if (!isAxisAligned(clipToExport)) {
+            if (!isAffine(clipToExport))
+                return std::nullopt;
+            paths.append(SkPath::RRect(SkRRect(rect)).makeTransform(SkM44(clipToExport).asM33()));
+            continue;
+        }
         auto mapped = mapAxisAligned(clipToExport, rect);
         auto both = clip ? intersectRounded(*clip, mapped) : std::optional { mapped };
-        if (!both)
-            return std::nullopt;
+        if (!both) {
+            paths.append(SkPath::RRect(SkRRect(mapped)));
+            continue;
+        }
         clip = *both;
+    }
+    for (const auto& [path, clipMatrix] : innerClipPaths) {
+        auto clipToExport = exportToPixels;
+        clipToExport.multiply(onPlane(clipMatrix));
+        if (!isAffine(clipToExport))
+            return std::nullopt;
+        paths.append(path.makeTransform(SkM44(clipToExport).asM33()));
     }
     if (!clip)
         return std::nullopt;
@@ -2057,6 +2117,7 @@ std::optional<SkiaCompositingLayer::Exported::FixedImage> SkiaCompositingLayer::
     fixed.tile = m_exportFixedImageTile;
     fixed.tile.scale(deviceScale);
     fixed.clip = *clip;
+    fixed.clipPaths = WTF::move(paths);
     // No more of it than a tile on the page shows.
     fixed.stored = IntSize(std::min<int>(fixed.image->width(), std::ceil(fixed.tile.width())), std::min<int>(fixed.image->height(), std::ceil(fixed.tile.height())));
     if (fixed.stored.isEmpty())
@@ -2112,12 +2173,12 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     own.filtered |= !!filter();
 
     // Step 5: a glass that starts a segment of the export it is in: its
-    // border box in the export's pixels, inside the clips between them, its
-    // chain with a blur's deviation in those pixels. None (the table cannot
-    // say it, a check fails): a filter with no step, a map that turns or
-    // stretches it, its own opacity (its pixels' but not its glass's), a mask
-    // or a clip path, a 3D rendering context it is sorted in, or a clip that
-    // cuts its box (the blur's edge is the box's).
+    // border box in the export's pixels, its chain with a blur's deviation
+    // in those pixels, and (#95) the clips between them: folded into the
+    // box where they hold it, else its own clip, and its own opacity. None
+    // (the table cannot say it, a check fails): a filter with no step, a map
+    // that turns or stretches it, a mask image, a 3D rendering context it is
+    // sorted in, or a clip under a projection.
     if (ancestry.exportSegments && m_exportSegment && ancestry.exportSegments->glass[m_exportSegment - 1] == this) {
         auto& glass = (*ancestry.exportGlass)[m_exportSegment - 1];
         glass = std::nullopt;
@@ -2127,7 +2188,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         // glass but a clip that cuts it, which is its clip.
         if (m_exportFixedImagePaint) {
             auto& image = (*ancestry.exportImages)[m_exportSegment - 1];
-            image = exportedFixedImage(toExport, own.innerClips, ancestry.exportToPixels, opacity() != 1 || (m_mask && !m_mask->m_clipPath) || !own.innerClipPaths.isEmpty() || sharesAncestor3DRenderingContext(), deviceScale);
+            image = exportedFixedImage(toExport, own.innerClips, own.innerClipPaths, ancestry.exportToPixels, opacity() != 1 || (m_mask && !m_mask->m_clipPath) || sharesAncestor3DRenderingContext(), deviceScale);
             m_exportFixedImageExported = !!image;
         }
     }
@@ -2137,36 +2198,21 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         toExport.multiply(onPlane(m_transforms.combined));
         const auto unit = toExport.mapRect(FloatRect(0, 0, 1, 1));
         const bool plain = m_backdrop.steps && isAxisAligned(toExport) && std::abs(unit.width() - unit.height()) <= 1e-3f * unit.width()
-            && opacity() == 1 && !(m_mask && !m_mask->m_clipPath) && own.innerClipPaths.isEmpty() && !sharesAncestor3DRenderingContext();
-        std::optional<FloatRoundedRect> box;
-        if (plain)
-            box = mapAxisAligned(toExport, m_backdrop.clipRect);
-        for (const auto& [clip, clipMatrix] : own.innerClips) {
-            if (!box)
-                break;
-            auto clipToExport = ancestry.exportToPixels;
-            clipToExport.multiply(onPlane(clipMatrix));
-            if (!isAxisAligned(clipToExport)) {
-                box = std::nullopt;
-                break;
-            }
-            auto both = intersectRounded(*box, mapAxisAligned(clipToExport, clip));
-            auto same = [](const FloatRect& a, const FloatRect& b) {
-                return std::abs(a.x() - b.x()) < 0.01f && std::abs(a.y() - b.y()) < 0.01f && std::abs(a.maxX() - b.maxX()) < 0.01f && std::abs(a.maxY() - b.maxY()) < 0.01f;
-            };
-            box = both && same(both->rect(), box->rect()) ? both : std::nullopt;
-        }
-        if (box) {
+            && !(m_mask && !m_mask->m_clipPath) && !sharesAncestor3DRenderingContext();
+        if (plain) {
             Exported::Backdrop backdrop;
-            backdrop.id = m_exportBackdropID;
-            backdrop.rect = *box;
-            backdrop.steps = *m_backdrop.steps;
-            for (auto& step : backdrop.steps) {
-                if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
-                    step.values[0] *= unit.width();
+            backdrop.rect = mapAxisAligned(toExport, m_backdrop.clipRect);
+            if (foldGlassClips(backdrop, own.innerClips, own.innerClipPaths, ancestry.exportToPixels)) {
+                backdrop.id = m_exportBackdropID;
+                backdrop.steps = *m_backdrop.steps;
+                for (auto& step : backdrop.steps) {
+                    if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
+                        step.values[0] *= unit.width();
+                }
+                backdrop.opacity = opacity();
+                glass = WTF::move(backdrop);
+                m_backdrop.exported = true;
             }
-            glass = WTF::move(backdrop);
-            m_backdrop.exported = true;
         }
     }
 
@@ -2272,11 +2318,13 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // them) would see only the export's pixels. A 3D rendering context an
     // ancestor establishes, which an overlay shares with the page, is no
     // longer sorted with it (one it establishes itself is painted whole).
+    // #95: its own clip-path clips its glass too (its opacity is the
+    // entry's); a mask image does not go in the table.
     if (m_backdrop.filter) {
-        if (m_backdrop.steps) {
-            Exported::Backdrop backdrop;
+        Exported::Backdrop backdrop;
+        backdrop.rect = mapAxisAligned(TransformationMatrix().scale(deviceScale), m_backdrop.clipRect);
+        if (m_backdrop.steps && !(m_mask && !m_mask->m_clipPath) && foldGlassClips(backdrop, own.innerClips, own.innerClipPaths, entry.toPixels)) {
             backdrop.id = m_exportBackdropID;
-            backdrop.rect = mapAxisAligned(TransformationMatrix().scale(deviceScale), m_backdrop.clipRect);
             backdrop.steps = *m_backdrop.steps;
             for (auto& step : backdrop.steps) {
                 if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
@@ -2290,7 +2338,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     // Step 5: its own fixed background, under its pixels; and one in it
     // that is painted with them (RenderLayerBacking says so).
     if (m_exportFixedImagePaint) {
-        entry.fixedImage = exportedFixedImage(TransformationMatrix().scale(deviceScale), { }, entry.toPixels, false, deviceScale);
+        entry.fixedImage = exportedFixedImage(TransformationMatrix().scale(deviceScale), { }, { }, entry.toPixels, false, deviceScale);
         m_exportFixedImageExported = !!entry.fixedImage;
         if (!entry.fixedImage)
             entry.unrepresented.add(Unrepresented::Fixed);

@@ -67,11 +67,16 @@ struct ExportedLayerFilter {
 };
 
 // A backdrop-filter the embedder draws from what is behind the entry on the
-// screen: its rounded rect in the entry's pixels and its filter chain.
+// screen: its rounded rect in the entry's pixels and its filter chain; what
+// clips it beyond its box (a rounded rect and paths, in the entry's pixels),
+// and its element's own opacity.
 struct ExportedLayerBackdrop {
     uint64_t id { 0 }; // the page's name for it (data-wpe-backdrop), 0: none
     WebCore::FloatRoundedRect rect;
     Vector<ExportedLayerFilter> filters;
+    std::optional<WebCore::FloatRoundedRect> clip;
+    Vector<ExportedLayerPath> clipPaths;
+    float opacity { 1 };
 };
 
 // Bruma (webkit-layers step 5): a background fixed to the page that the
@@ -85,6 +90,7 @@ struct ExportedLayerImage {
     WebCore::FloatRect paint;
     WebCore::FloatRect tile;
     WebCore::FloatRoundedRect clip;
+    Vector<ExportedLayerPath> clipPaths; // in the entry's pixels, clipping it too
 };
 
 struct ExportedLayer {

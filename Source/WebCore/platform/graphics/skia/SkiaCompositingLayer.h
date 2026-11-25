@@ -228,6 +228,14 @@ public:
             uint64_t id { 0 }; // the page's name for it (data-wpe-backdrop), 0: none
             FloatRoundedRect rect;
             Vector<SkiaCompositingLayerFilters::Step> steps;
+            // What clips it from inside its export beyond its box (an
+            // overflow clip between them that cuts the box, its own
+            // clip-path), in its pixels, moving with it: one rounded rect and
+            // paths. The blur's edge is still the box's.
+            std::optional<FloatRoundedRect> clip;
+            Vector<SkPath> clipPaths;
+            // Its element's own opacity (the entry's is applied too).
+            float opacity { 1 };
         };
         std::optional<Backdrop> backdrop;
         // Contents (step 5): a background fixed to the page (Mica: the
@@ -243,6 +251,9 @@ public:
             FloatRect paint;
             FloatRect tile;
             FloatRoundedRect clip;
+            // Paths that clip it too, in its pixels (a clip-path, a clip
+            // turned in them, rounded clips that are not one together).
+            Vector<SkPath> clipPaths;
         };
         std::optional<FixedImage> fixedImage;
     };
@@ -303,7 +314,7 @@ private:
     bool hasExportInSubtree() const;
     void clearAutoExports();
     bool hasBackdropReachingOut() const;
-    std::optional<Exported::FixedImage> exportedFixedImage(const TransformationMatrix& toExport, const ExportClips& innerClips, const TransformationMatrix& exportToPixels, bool clipped, float deviceScale) const;
+    std::optional<Exported::FixedImage> exportedFixedImage(const TransformationMatrix& toExport, const ExportClips& innerClips, const ExportClipPaths& innerClipPaths, const TransformationMatrix& exportToPixels, bool clipped, float deviceScale) const;
     struct ExportSegments;
     void assignExportSegments(ExportSegments&, bool contained, bool spans);
     bool sharesAncestor3DRenderingContext() const;

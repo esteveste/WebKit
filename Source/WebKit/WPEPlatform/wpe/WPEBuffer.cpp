@@ -466,8 +466,9 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
             priv->layerInput.append(unsafeMakeSpan(layer.input, layer.n_input));
         if (layer.n_backdrop_filters)
             priv->layerFilters.append(unsafeMakeSpan(layer.backdrop_filters, layer.n_backdrop_filters));
-        // Its clip paths, then its inner ones.
-        for (auto [list, count] : { std::pair { layer.clip_paths, layer.n_clip_paths }, std::pair { layer.inner_clip_paths, layer.n_inner_clip_paths } }) {
+        // Its clip paths, its inner ones, its glass's and its fixed
+        // background's.
+        for (auto [list, count] : { std::pair { layer.clip_paths, layer.n_clip_paths }, std::pair { layer.inner_clip_paths, layer.n_inner_clip_paths }, std::pair { layer.backdrop_clip.paths, layer.backdrop_clip.n_paths }, std::pair { layer.image_clip.paths, layer.image_clip.n_paths } }) {
             if (!count)
                 continue;
             for (const auto& path : unsafeMakeSpan(list, count)) {
@@ -499,6 +500,10 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
         paths += layer.n_clip_paths;
         copy.inner_clip_paths = layer.n_inner_clip_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
         paths += layer.n_inner_clip_paths;
+        copy.backdrop_clip.paths = layer.backdrop_clip.n_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
+        paths += layer.backdrop_clip.n_paths;
+        copy.image_clip.paths = layer.image_clip.n_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
+        paths += layer.image_clip.n_paths;
         copy.backdrop_filters = layer.n_backdrop_filters ? priv->layerFilters.span().subspan(filters).data() : nullptr;
         filters += layer.n_backdrop_filters;
         parts += layer.n_parts;

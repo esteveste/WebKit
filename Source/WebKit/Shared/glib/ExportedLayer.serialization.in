@@ -55,6 +55,9 @@ header: "ExportedLayer.h"
     uint64_t id;
     WebCore::FloatRoundedRect rect;
     Vector<WebKit::ExportedLayerFilter> filters;
+    std::optional<WebCore::FloatRoundedRect> clip;
+    Vector<WebKit::ExportedLayerPath> clipPaths;
+    float opacity;
 }
 
 [CustomHeader] struct WebKit::ExportedLayerImage {
@@ -62,6 +65,7 @@ header: "ExportedLayer.h"
     WebCore::FloatRect paint;
     WebCore::FloatRect tile;
     WebCore::FloatRoundedRect clip;
+    Vector<WebKit::ExportedLayerPath> clipPaths;
 }
 
 [CustomHeader] struct WebKit::ExportedLayer {

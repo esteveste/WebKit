@@ -684,6 +684,10 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
             backdrop.rect = layer.backdrop->rect;
             for (const auto& step : layer.backdrop->steps)
                 backdrop.filters.append({ step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur ? ExportedLayerFilterKind::Blur : ExportedLayerFilterKind::Matrix, step.values });
+            backdrop.clip = layer.backdrop->clip;
+            for (const auto& path : layer.backdrop->clipPaths)
+                backdrop.clipPaths.append(exportedPath(path));
+            backdrop.opacity = layer.backdrop->opacity;
             entry.backdrop = WTF::move(backdrop);
         }
         // Step 5: its fixed background's image, stored once at its size (at
@@ -693,7 +697,9 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         if (layer.fixedImage && layer.fixedImage->stored.width() > size.width())
             entry.unrepresented |= OptionSet { SkiaCompositingLayer::Exported::Unrepresented::Fixed }.toRaw();
         else if (layer.fixedImage) {
-            entry.image = ExportedLayerImage { { }, layer.fixedImage->paint, layer.fixedImage->tile, layer.fixedImage->clip };
+            entry.image = ExportedLayerImage { { }, layer.fixedImage->paint, layer.fixedImage->tile, layer.fixedImage->clip, { } };
+            for (const auto& path : layer.fixedImage->clipPaths)
+                entry.image->clipPaths.append(exportedPath(path));
             image = layer.fixedImage->image;
         }
         m_exportPlan.append({ layer.layer, layer.toPixels, layer.segmented ? std::optional<unsigned>(layer.segment) : std::nullopt, WTF::move(entry), { } });
