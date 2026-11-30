@@ -859,6 +859,16 @@ static std::optional<FloatRoundedRect> roundedRectOfClipPath(const Path& path)
 void CoordinatedPlatformLayer::setClipPath(const Path& path, WindRule windRule)
 {
     assertIsHeld(m_lock);
+    // Every geometry update sets it again (RenderLayerBacking::updateMaskingLayerGeometry()),
+    // so the same one must not damage the layer. An empty path is always
+    // set: it clips everything away, and it is what there is before the first.
+    // Copies are compared: platformPath() turns a path that is one shape (a
+    // rounded rect) into a general one, in place.
+    auto isSamePath = [](Path a, Path b) {
+        return *a.platformPath() == *b.platformPath();
+    };
+    if (!path.isEmpty() && m_clipPath.windRule == windRule && isSamePath(m_clipPath.path, path))
+        return;
     m_clipPath.path = path;
     m_clipPath.windRule = windRule;
     m_pendingChanges.add(Change::ClipPath);
