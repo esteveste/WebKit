@@ -485,6 +485,37 @@ std::optional<SkiaCompositingLayer::AnimationsState> SkiaCompositingLayer::syncA
     return state;
 }
 
+// Its matrix in its parent's space, its anchor point at the origin.
+TransformationMatrix SkiaCompositingLayer::anchoredTransform(TransformationMatrix parentTransform, const TransformationMatrix& localTransform) const
+{
+    FloatPoint origin(m_anchorPoint.x(), m_anchorPoint.y());
+    origin.scale(m_rect.size().width(), m_rect.size().height());
+    parentTransform
+        .translate3d(origin.x() + (m_position.x() - m_boundsOrigin.x()), origin.y() + (m_position.y() - m_boundsOrigin.y()), m_anchorPoint.z())
+        .multiply(localTransform);
+    return parentTransform;
+}
+
+// From that matrix, its own and the one its children start from.
+std::pair<TransformationMatrix, TransformationMatrix> SkiaCompositingLayer::transformsForSelfAndChildren(const TransformationMatrix& anchored) const
+{
+    FloatPoint origin(m_anchorPoint.x(), m_anchorPoint.y());
+    origin.scale(m_rect.size().width(), m_rect.size().height());
+
+    auto self = anchored;
+    self.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
+    if (isReplica())
+        self.translate(-m_position.x(), -m_position.y());
+
+    auto forChildren = anchored;
+    if (!m_preserves3D)
+        forChildren.flatten();
+    forChildren.multiply(m_childrenTransform);
+    forChildren.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
+
+    return { self, forChildren };
+}
+
 bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMatrix& parentTransform, const TransformationMatrix& futureParentTransform, MonotonicTime time)
 {
     m_animationsState = syncAnimations(time);
@@ -498,42 +529,12 @@ bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMa
         TransformationMatrix previousTransform = m_transforms.combined;
 #endif
 
-        FloatPoint origin(m_anchorPoint.x(), m_anchorPoint.y());
-        origin.scale(m_rect.size().width(), m_rect.size().height());
-        m_transforms.combined = parentTransform;
-        m_transforms.combined
-            .translate3d(origin.x() + (m_position.x() - m_boundsOrigin.x()), origin.y() + (m_position.y() - m_boundsOrigin.y()), m_anchorPoint.z())
-            .multiply(localTransform());
-
-        combinedForChildren = m_transforms.combined;
-        m_transforms.combined.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
-
-        if (isReplica())
-            m_transforms.combined.translate(-m_position.x(), -m_position.y());
-
-        if (!m_preserves3D)
-            combinedForChildren.flatten();
-        combinedForChildren.multiply(m_childrenTransform);
-        combinedForChildren.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
-
-        m_transforms.futureCombined = futureParentTransform;
-        m_transforms.futureCombined
-            .translate3d(origin.x() + (m_position.x() - m_boundsOrigin.x()), origin.y() + (m_position.y() - m_boundsOrigin.y()), m_anchorPoint.z())
-            .multiply(futureLocalTransform());
-
-        futureCombinedForChildren = m_transforms.futureCombined;
-        m_transforms.futureCombined.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
-
-        if (isReplica())
-            m_transforms.futureCombined.translate(-m_position.x(), -m_position.y());
-
-        if (!m_preserves3D)
-            futureCombinedForChildren.flatten();
-        futureCombinedForChildren.multiply(m_childrenTransform);
-        futureCombinedForChildren.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
+        std::tie(m_transforms.combined, combinedForChildren) = transformsForSelfAndChildren(anchoredTransform(parentTransform, localTransform()));
+        std::tie(m_transforms.futureCombined, futureCombinedForChildren) = transformsForSelfAndChildren(anchoredTransform(futureParentTransform, futureLocalTransform()));
 
 #if ENABLE(DAMAGE_TRACKING)
-        if (previousTransform != m_transforms.combined)
+        // Bruma (#93): in an export, placeInExport() compares the matrix it is painted with.
+        if (!m_transforms.inExport && previousTransform != m_transforms.combined)
             damageWholeLayer();
 #endif
 
@@ -689,7 +690,7 @@ void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
 TransformationMatrix SkiaCompositingLayer::combinedTransform(const PaintContext& context) const
 {
     TransformationMatrix transform(context.accumulatedReplicaTransform);
-    transform.multiply(m_transforms.combined);
+    transform.multiply(paintTransform());
     return transform;
 }
 
@@ -1114,7 +1115,7 @@ void SkiaCompositingLayer::paintSelfAndChildren(SkCanvas& canvas, PaintContext& 
     FloatRoundedRect clippingRect;
     if (masksToBounds || contentsRectClipsDescendants) {
         clipTransform = context.accumulatedReplicaTransform;
-        clipTransform.multiply(m_transforms.combined);
+        clipTransform.multiply(paintTransform());
         if (!contentsRectClipsDescendants)
             clipTransform.translate(m_boundsOrigin.x(), m_boundsOrigin.y());
 
@@ -1148,8 +1149,8 @@ bool SkiaCompositingLayer::isVisible() const
 
 TransformationMatrix SkiaCompositingLayer::replicaTransform() const
 {
-    return TransformationMatrix(m_replica->m_transforms.combined)
-        .multiply(m_transforms.combined.inverse().value_or(TransformationMatrix()));
+    return TransformationMatrix(m_replica->paintTransform())
+        .multiply(paintTransform().inverse().value_or(TransformationMatrix()));
 }
 
 static void clipRectIgnoringCanvasMatrix(SkCanvas& canvas, const IntRect& rect)
@@ -1326,7 +1327,7 @@ void SkiaCompositingLayer::paintWithMaskAndBackdrop(SkCanvas& canvas, PaintConte
     ScopedFlush autoFlush(canvas, context.imageSetBatch, shouldClipPath || maskImage ? ScopedFlush::Mode::FlushBeforeAndAfter : ScopedFlush::Mode::DoNothing);
     if (shouldClipPath || maskImage) {
         TransformationMatrix transform(context.accumulatedReplicaTransform);
-        transform.multiply(m_mask->m_transforms.combined);
+        transform.multiply(m_mask->paintTransform());
         if (maskImage)
             transform = transform.scale(1 / m_mask->m_backingStore->scale());
         auto matrix = SkM44(transform).asM33();
@@ -1497,7 +1498,7 @@ FloatSize SkiaCompositingLayer::filterSurfaceScale(const PaintContext& context) 
         return *scale;
 
     for (RefPtr layer = m_parent.get(); layer; layer = layer->m_parent.get()) {
-        if (auto scale = transform2DScaleComponents(layer->m_transforms.combined))
+        if (auto scale = transform2DScaleComponents(layer->paintTransform()))
             return *scale;
     }
     return { 1, 1 };
@@ -2157,6 +2158,8 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             walk.orderLost = true;
     }
     const bool exportsHere = m_exportID || automatic;
+    if (!exportsHere && !ancestry.inExport && m_transforms.inExport)
+        leaveExport();
     // What this layer adds for itself and its subtree.
     ExportAncestry own = ancestry;
     own.opacity *= opacity();
@@ -2189,8 +2192,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     if (ancestry.exportSegments && m_exportSegment && ancestry.exportSegments->glass[m_exportSegment - 1] == this) {
         auto& glass = (*ancestry.exportGlass)[m_exportSegment - 1];
         glass = std::nullopt;
-        auto toExport = ancestry.exportToPixels;
-        toExport.multiply(onPlane(m_transforms.combined));
+        const auto toExport = onPlane(paintTransform());
         // Its fixed background, under its pixels: the same limits as its
         // glass but a clip that cuts it, which is its clip.
         if (m_exportFixedImagePaint) {
@@ -2201,8 +2203,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     }
     if (m_exportStartsGlass && ancestry.exportSegments && m_exportSegment && ancestry.exportSegments->glass[m_exportSegment - 1] == this) {
         auto& glass = (*ancestry.exportGlass)[m_exportSegment - 1];
-        auto toExport = ancestry.exportToPixels;
-        toExport.multiply(onPlane(m_transforms.combined));
+        const auto toExport = onPlane(paintTransform());
         const auto unit = toExport.mapRect(FloatRect(0, 0, 1, 1));
         const bool plain = m_backdrop.steps && isAxisAligned(toExport) && std::abs(unit.width() - unit.height()) <= 1e-3f * unit.width()
             && !(m_mask && !m_mask->m_clipPath) && !sharesAncestor3DRenderingContext() && !ancestry.exportBelowBackdropRoot;
@@ -2290,6 +2291,19 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         return;
     }
 
+    // An overlay that paints nothing and takes no pointer (an empty layer)
+    // is left to the page, where it paints nothing either.
+    if (automatic && exportedBounds(std::nullopt).isEmpty()) {
+        Region input;
+        collectExportInput(input);
+        if (input.isEmpty()) {
+            m_autoExported = false;
+            if (m_transforms.inExport)
+                leaveExport();
+            return;
+        }
+    }
+
     // An export: its own opacity, filter and mask are its pixels' (painted)
     // except the opacity, which is the embedder's; its ancestors' are the
     // table's. Its holes follow it in the table.
@@ -2300,6 +2314,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     entry.layer = this;
     entry.opacity = m_visible ? own.opacity : 0;
     resolveExportedProperties(entry, m_transforms.combined, deviceScale, ancestry.clips, ancestry.clipPaths);
+    enterExport(entry.toPixels, deviceScale);
     if (ancestry.masked)
         entry.unrepresented.add(Unrepresented::Mask);
     if (ancestry.filtered)
@@ -2367,8 +2382,8 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     for (const auto& hole : holes) {
         if (hole.kind != Exported::Kind::Hole)
             continue;
-        auto holeToExport = entry.toPixels;
-        holeToExport.multiply(hole.transform);
+        auto holeToExport = onPlane(hole.layer->paintTransform());
+        holeToExport.scale(1 / deviceScale);
         if (isAxisAligned(holeToExport))
             cut = holeToExport.mapRect(hole.cut);
         else
@@ -2380,16 +2395,10 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         return segmented ? std::optional<unsigned>(s) : std::nullopt;
     };
     entry.segmented = segmented;
-    entry.bounds = exportedBounds(entry.toPixels, segment(0));
+    entry.bounds = exportedBounds(segment(0));
     Region input;
-    collectExportInput(input, entry.toPixels);
+    collectExportInput(input);
     entry.input = input.rects();
-    // An overlay that paints nothing and takes no pointer (an empty layer)
-    // is left to the page, where it paints nothing either.
-    if (automatic && entry.bounds.isEmpty() && entry.input.isEmpty()) {
-        m_autoExported = false;
-        return;
-    }
     // Each later segment: the same layer, its pixels what that segment
     // paints, its glass the one that starts it. The export's input is on its
     // first entry (where it takes the pointer, whatever order it paints in).
@@ -2418,13 +2427,13 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             next.fixedImage = WTF::move(images[s - 1]);
         else if (start->m_exportFixedImagePaint)
             next.unrepresented.add(Unrepresented::Fixed);
-        next.bounds = exportedBounds(next.toPixels, s);
+        next.bounds = exportedBounds(s);
         next.parts = exportedParts(next.bounds, cut);
-        next.damage = exportedDamage(next.bounds, next.toPixels, s);
+        next.damage = exportedDamage(next.bounds, s);
         later.append(WTF::move(next));
     }
     entry.parts = exportedParts(entry.bounds, cut);
-    entry.damage = exportedDamage(entry.bounds, entry.toPixels, segment(0));
+    entry.damage = exportedDamage(entry.bounds, segment(0));
     if (m_exportRectTrackers.size() > segments.last + 1)
         m_exportRectTrackers.shrink(segments.last + 1);
     // In paint order: each segment, then the holes painted in it.
@@ -2467,8 +2476,59 @@ Vector<IntRect, 4> SkiaCompositingLayer::exportedParts(const IntRect& bounds, co
     return parts;
 }
 
+// #93: this layer, an export's root, and its subtree get their matrices to
+// the export's pixels, which they are painted, bounded and damaged with: what
+// the root's place on the page is not part of, so moving it changes no pixel
+// (Chromium keeps damage in each render surface's space likewise). Not
+// through the page and back (`toPixels`): its rounding would move an edge
+// on a whole pixel into the next, and so the parts. Only a root in 3D whose
+// children are off its plane (it preserves 3D, or its anchor is off the plane)
+// needs that: what they look like on its plane does change as it turns.
+void SkiaCompositingLayer::enterExport(const TransformationMatrix& toPixels, float deviceScale)
+{
+    auto root = TransformationMatrix().scale(deviceScale);
+    if ((m_preserves3D || m_anchorPoint.z()) && m_transforms.combined != onPlane(m_transforms.combined))
+        root = TransformationMatrix(toPixels).multiply(m_transforms.combined);
+    FloatPoint origin(m_anchorPoint.x(), m_anchorPoint.y());
+    origin.scale(m_rect.size().width(), m_rect.size().height());
+    placeInExport(root.translate3d(origin.x(), origin.y(), m_anchorPoint.z()));
+}
+
+void SkiaCompositingLayer::placeInExport(TransformationMatrix anchored)
+{
+    auto [self, forChildren] = transformsForSelfAndChildren(anchored);
+    if (m_transforms.inExport != self) {
+        m_transforms.inExport = self;
+        damageWholeLayer();
+    }
+    // As computeTransformsAndAnimations() walks them.
+    if (m_mask) {
+        auto& maskParent = m_replicatedLayer ? *m_replicatedLayer : *this;
+        m_mask->placeInExport(m_mask->anchoredTransform(maskParent.paintTransform(), m_mask->localTransform()));
+    }
+    if (m_replica)
+        m_replica->placeInExport(m_replica->anchoredTransform(self, m_replica->localTransform()));
+    for (auto& child : m_children)
+        child->placeInExport(child->anchoredTransform(forChildren, child->localTransform()));
+}
+
+// Painted into the page again.
+void SkiaCompositingLayer::leaveExport()
+{
+    if (m_transforms.inExport) {
+        m_transforms.inExport = std::nullopt;
+        damageWholeLayer();
+    }
+    if (m_mask)
+        m_mask->leaveExport();
+    if (m_replica)
+        m_replica->leaveExport();
+    for (auto& child : m_children)
+        child->leaveExport();
+}
+
 // What it and its subtree paint, in its pixels, filter outsets included.
-IntRect SkiaCompositingLayer::exportedBounds(const TransformationMatrix& toPixels, std::optional<unsigned> segment)
+IntRect SkiaCompositingLayer::exportedBounds(std::optional<unsigned> segment)
 {
     if (!m_contentsVisible)
         return { };
@@ -2480,7 +2540,7 @@ IntRect SkiaCompositingLayer::exportedBounds(const TransformationMatrix& toPixel
         .canvasTransform = { },
         .exportSegment = segment
     };
-    computeOverlapRegions(data, toPixels, IncludesReplica::Yes);
+    computeOverlapRegions(data, { }, IncludesReplica::Yes);
     return data.overlapRegion.bounds();
 }
 
@@ -2488,14 +2548,13 @@ IntRect SkiaCompositingLayer::exportedBounds(const TransformationMatrix& toPixel
 // pixels, as the scrolling tree hit-tests them (a layer transformed inside the
 // export gives the bounds of its region). What the scrolling tree reads,
 // whatever is drawn: a transparent element takes the pointer as on the page.
-void SkiaCompositingLayer::collectExportInput(Region& input, const TransformationMatrix& toPixels) const
+void SkiaCompositingLayer::collectExportInput(Region& input) const
 {
-    auto matrix = toPixels;
-    matrix.multiply(onPlane(m_transforms.combined));
+    const auto matrix = onPlane(paintTransform());
     for (const auto& rect : m_exportInput)
         input.unite(enclosingIntRect(matrix.mapRect(FloatRect(rect))));
     for (const auto& child : m_children)
-        child->collectExportInput(input, toPixels);
+        child->collectExportInput(input);
 }
 
 bool SkiaCompositingLayer::exportChildrenChanged() const
@@ -2515,7 +2574,7 @@ bool SkiaCompositingLayer::exportChildrenChanged() const
 // pixels, with a tracker of its own (the page's walk skips the export).
 // Collected with the export's bounds moved to the origin; the tracker's rects
 // are in those coordinates, so a change of its bounds repaints it whole.
-std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds, const TransformationMatrix& toPixels, std::optional<unsigned> segment)
+std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds, std::optional<unsigned> segment)
 {
 #if ENABLE(DAMAGE_TRACKING)
     if (!m_damagePropagationEnabled || bounds.isEmpty())
@@ -2535,7 +2594,7 @@ std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds
     context.exportRoot = this;
     context.skipExported = true;
     context.exportSegment = segment;
-    context.accumulatedReplicaTransform = TransformationMatrix().translate(-bounds.x(), -bounds.y()).multiply(toPixels);
+    context.accumulatedReplicaTransform = TransformationMatrix().translate(-bounds.x(), -bounds.y());
     context.collectState.emplace(damage, *tracker);
     SkNoDrawCanvas canvas(bounds.width(), bounds.height());
     SetForScope paintingAsExportRoot(m_paintingAsExportRoot, true);
@@ -2553,22 +2612,19 @@ std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds
     return moved;
 #else
     UNUSED_PARAM(bounds);
-    UNUSED_PARAM(toPixels);
     UNUSED_PARAM(segment);
     return std::nullopt;
 #endif
 }
 
-void SkiaCompositingLayer::paintExported(SkCanvas& canvas, const TransformationMatrix& toPixels, std::optional<unsigned> segment)
+void SkiaCompositingLayer::paintExported(SkCanvas& canvas, std::optional<unsigned> segment)
 {
     PaintContext context;
     context.exportRoot = this;
     context.skipExported = true;
     context.exportSegment = segment;
-    // In its own pixels: every layer of it is drawn with the page-to-pixels
-    // matrix before its own, the mechanism replicas use; and without its
-    // own opacity, which the embedder applies.
-    context.accumulatedReplicaTransform = toPixels;
+    // In its own pixels (paintTransform()), and without its own opacity,
+    // which the embedder applies.
     SetForScope paintingAsExportRoot(m_paintingAsExportRoot, true);
     recursivePaint(canvas, context);
     context.imageSetBatch.flushIfNeeded(canvas);
@@ -2600,7 +2656,7 @@ void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data,
 
     TransformationMatrix transform(data.canvasTransform);
     transform.multiply(accumulatedReplicaTransform);
-    transform.multiply(m_transforms.combined);
+    transform.multiply(paintTransform());
 
     const auto viewportBoundingRect = projectedBoundingBox(transform, localBoundingRect, data.clipBounds);
     switch (data.mode) {
@@ -2754,7 +2810,7 @@ void SkiaCompositingLayer::paintWithBlendMode(SkCanvas& canvas, PaintContext& co
 
 FloatRect SkiaCompositingLayer::transformedFlattenedBounds() const
 {
-    auto bounds = m_transforms.combined.mapRect(m_rect);
+    auto bounds = paintTransform().mapRect(m_rect);
 
     if (!m_masksToBounds && !m_mask) {
         for (const auto& child : m_children)
@@ -2768,11 +2824,11 @@ Polygon4D SkiaCompositingLayer::geometryFor3DRenderingContext() const
 {
     FloatRect bounds = m_rect;
     if (bounds.isEmpty() && isLeafOf3DRenderingContext() && !m_children.isEmpty() && !m_masksToBounds && !m_mask) {
-        if (auto inverse = m_transforms.combined.inverse())
+        if (auto inverse = paintTransform().inverse())
             bounds = inverse->mapRect(transformedFlattenedBounds());
     }
 
-    return Polygon4D(bounds, m_transforms.combined);
+    return Polygon4D(bounds, paintTransform());
 }
 
 void SkiaCompositingLayer::collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>& layers)

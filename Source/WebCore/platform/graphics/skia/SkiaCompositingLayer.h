@@ -174,8 +174,8 @@ public:
         RefPtr<SkiaCompositingLayer> layer;
         // From its pixels to the page's device pixels, at this paint's time.
         TransformationMatrix transform;
-        // From the page's device pixels to its pixels (painting: the walk's
-        // accumulated transform).
+        // From the page's device pixels to its pixels, for what is outside
+        // it (its clips).
         TransformationMatrix toPixels;
         // Its opacity and its ancestors', multiplied.
         float opacity { 1 };
@@ -265,10 +265,10 @@ public:
     // transforms first (the next paint() computes them at the same time, so
     // it paints what was planned). `deviceScale`: the page's device scale.
     void collectExportedLayers(Vector<Exported>&, float deviceScale);
-    // Paints this layer and its subtree in its own pixels (`toPixels`, from
-    // the page), without its own opacity, into the canvas: of a segmented
-    // export, only what `segment` holds.
-    void paintExported(SkCanvas&, const TransformationMatrix& toPixels, std::optional<unsigned> segment = std::nullopt);
+    // Paints this layer and its subtree in its own pixels, without its own
+    // opacity, into the canvas: of a segmented export, only what `segment`
+    // holds.
+    void paintExported(SkCanvas&, std::optional<unsigned> segment = std::nullopt);
     void setBlendMode(BlendMode);
     void setContentsRect(const FloatRect& rect) { m_contentsRect = rect; }
     void setAnimations(const TextureMapperAnimations& animations) { m_animations = animations; }
@@ -318,12 +318,15 @@ private:
     struct ExportSegments;
     void assignExportSegments(ExportSegments&, bool contained, bool spans);
     bool sharesAncestor3DRenderingContext() const;
-    IntRect exportedBounds(const TransformationMatrix& toPixels, std::optional<unsigned> segment);
+    IntRect exportedBounds(std::optional<unsigned> segment);
     Vector<IntRect, 4> exportedParts(const IntRect& bounds, const std::optional<FloatRect>& hole);
-    std::optional<Damage> exportedDamage(const IntRect& bounds, const TransformationMatrix& toPixels, std::optional<unsigned> segment);
+    std::optional<Damage> exportedDamage(const IntRect& bounds, std::optional<unsigned> segment);
     bool inExportSegment(std::optional<unsigned> segment) const { return !segment || (*segment >= m_exportSegment && *segment <= m_exportSegmentLast); }
     bool exportChildrenChanged() const;
-    void collectExportInput(Region&, const TransformationMatrix& toPixels) const;
+    void collectExportInput(Region&) const;
+    void enterExport(const TransformationMatrix& toPixels, float deviceScale);
+    void placeInExport(TransformationMatrix anchored);
+    void leaveExport();
     using ScopedFlush = SkiaCompositingLayerImageSetBatch::ScopedFlush;
 
     SkiaCompositingLayer() = default;
@@ -345,6 +348,8 @@ private:
     FloatRect paintedLayerRect() const;
     Ref<SkiaCompositingLayer> backdropRoot();
 
+    TransformationMatrix anchoredTransform(TransformationMatrix parentTransform, const TransformationMatrix& localTransform) const;
+    std::pair<TransformationMatrix, TransformationMatrix> transformsForSelfAndChildren(const TransformationMatrix& anchored) const;
     bool computeTransformsAndAnimations(const TransformationMatrix& parentTransform, const TransformationMatrix& futureParentTransform, MonotonicTime);
 
 #if ENABLE(DAMAGE_TRACKING)
@@ -626,7 +631,13 @@ private:
     struct {
         TransformationMatrix combined;
         TransformationMatrix futureCombined;
+        // Bruma (#93): in an export, its matrix to the export's pixels, with
+        // nothing of where the export is on the page.
+        std::optional<TransformationMatrix> inExport;
     } m_transforms;
+    // Bruma (#93): its matrix to what it is painted into: its export, if it
+    // is in one, else the page.
+    const TransformationMatrix& paintTransform() const { return m_transforms.inExport ? *m_transforms.inExport : m_transforms.combined; }
 #if ENABLE(DAMAGE_TRACKING)
     bool m_damagePropagationEnabled { false };
     std::optional<Damage> m_layerDamage;

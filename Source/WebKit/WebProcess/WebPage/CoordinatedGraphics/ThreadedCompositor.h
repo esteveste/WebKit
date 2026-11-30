@@ -171,8 +171,6 @@ private:
     };
     struct PlannedExport {
         RefPtr<WebCore::SkiaCompositingLayer> layer;
-        // From the page to its pixels, for painting it there.
-        WebCore::TransformationMatrix toPixels;
         // Of an export split at its glass (step 5), the segment it paints.
         std::optional<unsigned> segment;
         // Its table entry; for contents, the parts are added when painted.

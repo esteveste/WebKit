@@ -702,7 +702,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
                 entry.image->clipPaths.append(exportedPath(path));
             image = layer.fixedImage->image;
         }
-        m_exportPlan.append({ layer.layer, layer.toPixels, layer.segmented ? std::optional<unsigned>(layer.segment) : std::nullopt, WTF::move(entry), { } });
+        m_exportPlan.append({ layer.layer, layer.segmented ? std::optional<unsigned>(layer.segment) : std::nullopt, WTF::move(entry), { } });
         m_exportPlan.last().image = image;
         if (image && !imagesPlanned.add(image->uniqueID()).isNewEntry)
             m_exportPlan.last().imageShared = true;
@@ -942,7 +942,7 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
                     paint.setBlendMode(SkBlendMode::kSrc);
                     canvas.drawImageRect(planned.image.get(), SkRect::MakeWH(rect.width(), rect.height()), SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear), &paint);
                 } else
-                    planned.layer->paintExported(canvas, planned.toPixels, planned.segment);
+                    planned.layer->paintExported(canvas, planned.segment);
                 canvas.restore();
             }
             nowHeld.append({ slot, part.version });
