@@ -1638,8 +1638,11 @@ void SkiaCompositingLayer::recursivePaint(SkCanvas& canvas, PaintContext& contex
 {
     if (context.skipAfterBackdrop)
         return;
-    // Bruma (webkit-layers E1): an exported layer is painted only by its own walk.
-    if (exportID() && context.skipExported && context.exportRoot != this)
+    // Bruma (webkit-layers E1, step 4): a layer painted apart is painted only
+    // by its own walk. One that preserves 3D is painted apart without its
+    // planes, which those that are not are painted in place of; in an export,
+    // all of them are.
+    if (context.skipExported && context.exportRoot != this && (m_preserves3D ? context.exportRoot && m_exportSplits3D : m_paintedApart))
         return;
     // Step 5: a segment of an export paints only what it holds.
     if (!inExportSegment(context.exportSegment))
@@ -1760,57 +1763,112 @@ struct SkiaCompositingLayer::ExportAncestry {
     bool hidden { false }; // in a flat layer whose hidden back face is turned away
     bool transparent { false }; // in a layer too transparent to be painted (isVisible())
     SkiaCompositingLayer* inExport { nullptr };
-    // Step 5: in an export, its pixels from the page, its segments, and the
-    // glass that starts each segment after the first (none: one the table
-    // cannot say), filled as the walk meets it.
-    TransformationMatrix exportToPixels;
-    const ExportSegments* exportSegments { nullptr };
-    Vector<std::optional<Exported::Backdrop>>* exportGlass { nullptr };
-    Vector<std::optional<Exported::FixedImage>>* exportImages { nullptr };
+    // Step 4: it is a plane (or a layer that preserves 3D) of a 3D rendering
+    // context that is split in its export: a paint root.
+    bool isPlane { false };
+    // Under its paint root: the root's pixels from the page, its segments,
+    // and what starts each one after the first (none: nothing, or one the
+    // table cannot say), filled as the walk meets it; the inner clips that
+    // are from above the root (its entries' own) and down to it, its own of
+    // its children included; the opacity below it; and the hole its parts
+    // are cut around, set by its first one that shows (E1-H).
+    struct Cut {
+        bool met { false };
+        std::optional<FloatRect> around;
+    };
+    struct PaintRoot {
+        TransformationMatrix toPixels;
+        const ExportSegments* segments { nullptr };
+        Vector<std::optional<Exported::Backdrop>>* glass { nullptr };
+        Vector<std::optional<Exported::FixedImage>>* images { nullptr };
+        size_t clipsAbove { 0 };
+        size_t clipPathsAbove { 0 };
+        size_t clipsToIt { 0 };
+        size_t clipPathsToIt { 0 };
+        float opacityBelow { 1 };
+        Cut* cut { nullptr };
+    } paintRoot;
     // #101: a backdrop root above it (a clip-path, an opacity, a filter, a
     // blend mode or a mask of an ancestor): a glass under it reads what that
     // root paints, not what is on the screen. And whether one is above the
-    // export it is in.
+    // paint root it is under.
     bool belowBackdropRoot { false };
-    bool exportBelowBackdropRoot { false };
+    bool paintRootBelowBackdropRoot { false };
 };
 
-// Step 5: an export's subtree in paint order, split at each backdrop-filter
-// in it that reads past it (no backdrop root between them: what is behind it
-// is on the screen, where the embedder draws), and at each background fixed
-// to the page (the embedder draws it where it stays on the screen while it
-// moves the export). Painted apart, each segment
-// is what the page paints between two such glasses, so the embedder draws
-// each glass from what is behind on the screen, between the segments, as a
+// A paint root's subtree in paint order, split (steps 4 and 5) at each
+// backdrop-filter in it that reads past it (no backdrop root between them:
+// what is behind it is on the screen, where the embedder draws), at each
+// background fixed to the page (the embedder draws it where it stays on the
+// screen while it moves the export), and where something paints after a hole
+// or after a 3D rendering context whose planes are entries. Painted apart,
+// each segment is what the page paints between two such places, so the
+// embedder draws the glass, the window and the planes between them, as a
 // display compositor draws a backdrop-filter's quad (Chromium's viz) or Core
 // Animation a backdrop layer: in order, from what its target already holds.
 struct SkiaCompositingLayer::ExportSegments {
     unsigned last { 0 };
-    // The layer that starts each segment after the first (its glass, or
-    // its fixed background).
-    Vector<SkiaCompositingLayer*> glass;
-    // A layer split between segments that does more than move and clip its
-    // subtree (a group effect, a reflection, a 3D rendering context): its
-    // segments painted apart are not what it paints.
+    // What starts each segment after the first (glass, a fixed background,
+    // or what paints after a hole), and whether it paints after a hole.
+    struct Start {
+        SkiaCompositingLayer* layer;
+        bool afterHole;
+    };
+    Vector<Start> starts;
+    // What has been met: something that is not in the last segment (what
+    // paints next starts one), and any hole or split context.
+    bool pending { false };
+    bool afterHole { false };
+    // The segments and the split contexts so far: a layer whose subtree
+    // spans more than one is painted in parts.
+    unsigned entries { 0 };
+    // A layer painted in parts that does more than move and clip its subtree
+    // (a group effect, a reflection): the parts are not what it paints.
     bool broken { false };
+    // Glass that reads only its export's pixels, from more than its part.
+    bool backdropBroken { false };
 };
 
-// Each layer of an export's subtree is given the segment its own content is
-// in and the last one its subtree reaches. `contained`: a backdrop root is
-// between it and the export (the export's own included), so a glass in it
-// reads only the export's pixels and WebKit paints it.
-void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, bool contained, bool isRoot)
+// Each layer under a paint root is given the segment its own content is in
+// and the last one its subtree reaches. `backdropRootEntries`: with a
+// backdrop root between it and the paint root (the root's own included), so a
+// glass in it reads only the export's pixels and WebKit paints it, the
+// entries there were at the closest one.
+void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, std::optional<unsigned> backdropRootEntries, bool isRoot)
 {
-    m_exportStartsGlass = !isRoot && m_backdrop.filter && !contained;
-    if (!isRoot && (m_exportStartsGlass || m_exportFixedImagePaint)) {
-        segments.glass.append(this);
-        ++segments.last;
+    m_exportStartsGlass = !isRoot && m_backdrop.filter && !backdropRootEntries;
+    // A 3D rendering context with nothing of the embedder's in it is painted
+    // whole, in the pixels of what it is in.
+    m_exportSplits3D = !isRoot && m_preserves3D && !isLeafOf3DRenderingContext() && hasExportBoundaryInSubtree(!!backdropRootEntries);
+    if (m_exportSplits3D) {
+        m_exportSegment = m_exportSegmentLast = segments.last;
+        ++segments.entries;
+        segments.pending = true;
+        segments.afterHole = true;
+        return;
     }
+
+    // A group effect starts a segment whole, not at what is in it.
+    const bool isGroup = (!isRoot && opacity() != 1) || filter() || (m_mask && !m_mask->m_clipPath) || m_blendMode || m_replica;
+    const bool startsWhole = isGroup || m_preserves3D;
+    if (!isRoot && (m_exportStartsGlass || m_exportFixedImagePaint
+        || (segments.pending && (startsWhole ? hasVisibleContentInSubtree() || takesInputInSubtree()
+            : (isOwnContentVisible() && (hasVisualContent() || m_backdrop.filter)) || (m_visible && !m_exportHoleID && !m_exportInput.isEmpty()))))) {
+        segments.starts.append({ this, segments.afterHole });
+        ++segments.last;
+        ++segments.entries;
+        segments.pending = false;
+    }
+    const unsigned entries = segments.entries;
+    if (m_backdrop.filter && backdropRootEntries && *backdropRootEntries != entries)
+        segments.backdropBroken = true;
     m_exportSegment = segments.last;
+    if (m_exportHoleID)
+        segments.pending = segments.afterHole = true;
     for (auto& child : m_children)
-        child->assignExportSegments(segments, contained || m_isBackdropRoot, false);
+        child->assignExportSegments(segments, m_isBackdropRoot ? std::optional { entries } : backdropRootEntries, false);
     m_exportSegmentLast = segments.last;
-    if (m_exportSegmentLast > m_exportSegment && ((!isRoot && opacity() != 1) || filter() || m_mask || m_blendMode || m_replica || m_preserves3D))
+    if (isGroup && segments.entries != entries)
         segments.broken = true;
 }
 
@@ -1864,25 +1922,38 @@ bool SkiaCompositingLayer::hasExportInSubtree() const
     return false;
 }
 
-// Its subtree exported whole as one overlay: none of it is another.
-void SkiaCompositingLayer::clearAutoExports()
+// Whether something in its subtree, it included, is the embedder's to draw: a
+// hole, a fixed background, or glass that reads past it (`contained`: one of
+// its own would not).
+bool SkiaCompositingLayer::hasExportBoundaryInSubtree(bool contained) const
+{
+    if (m_exportHoleID || m_exportFixedImagePaint || (m_backdrop.filter && !contained))
+        return true;
+    return std::ranges::any_of(m_children, [&](const auto& child) {
+        return child->hasExportBoundaryInSubtree(contained || m_isBackdropRoot);
+    });
+}
+
+bool SkiaCompositingLayer::takesInputInSubtree() const
+{
+    if (hidesSubtree())
+        return false;
+    if (m_visible && !m_exportInput.isEmpty())
+        return true;
+    return std::ranges::any_of(m_children, [](const auto& child) {
+        return child->takesInputInSubtree();
+    });
+}
+
+// Its subtree is painted whole in one overlay: none of it is apart.
+void SkiaCompositingLayer::clearPaintedApart()
 {
     for (auto& child : m_children) {
         child->m_autoExported = false;
-        child->clearAutoExports();
+        child->m_paintedApart = false;
+        child->m_exportSplits3D = false;
+        child->clearPaintedApart();
     }
-}
-
-// Whether it is in a 3D rendering context an ancestor establishes, with
-// other layers it is sorted with. A structural layer (a fixed element's
-// anchor) preserves 3D for its one child alone, which sorts with nothing.
-bool SkiaCompositingLayer::sharesAncestor3DRenderingContext() const
-{
-    for (auto* ancestor = m_parent.get(); ancestor && ancestor->m_preserves3D; ancestor = ancestor->m_parent.get()) {
-        if (ancestor->m_children.size() > 1)
-            return true;
-    }
-    return false;
 }
 
 // Whether a backdrop-filter in its subtree, its own aside, reads past it:
@@ -2025,15 +2096,33 @@ static void resolveExportedClips(SkiaCompositingLayer::Exported& entry, const Sk
     }
 }
 
+// Whether a plane map takes the plane to a line (or a point): what an area
+// becomes, at its origin, is nothing. Not whether it has an inverse:
+// rotateY(90deg) is off by its rounding, and has one.
+static bool isEdgeOn(const TransformationMatrix& matrix)
+{
+    const double determinant = matrix.m11() * (matrix.m22() * matrix.m44() - matrix.m24() * matrix.m42())
+        - matrix.m21() * (matrix.m12() * matrix.m44() - matrix.m14() * matrix.m42())
+        + matrix.m41() * (matrix.m12() * matrix.m24() - matrix.m14() * matrix.m22());
+    const double w = std::abs(matrix.m44());
+    return !std::isfinite(determinant) || std::abs(determinant) <= 1e-9 * w * w * w;
+}
+
 // Its pixels to the page (`combined` from its local space, so times the
 // inverse of the device scale), and the clips from outside what the embedder
 // moves (`clips`, `clipPaths`) resolved for it: on the page where they stay
-// rects there.
+// rects there. Edge-on, it has no pixels to draw or clip: it is hidden.
 static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, const TransformationMatrix& combined, float deviceScale, const SkiaCompositingLayer::ExportClips& clips, const SkiaCompositingLayer::ExportClipPaths& clipPaths)
 {
     entry.transform = onPlane(combined);
     entry.transform.scale(1 / deviceScale);
-    entry.toPixels = entry.transform.inverse().value_or(TransformationMatrix().scale(0));
+    if (auto inverse = entry.transform.inverse(); inverse && !isEdgeOn(entry.transform))
+        entry.toPixels = *inverse;
+    else {
+        entry.toPixels = TransformationMatrix().scale(0);
+        entry.hidden = true;
+        return;
+    }
     resolveExportedClips(entry, clips, clipPaths, &entry.clip, entry.outerClip);
 }
 
@@ -2044,7 +2133,7 @@ static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, con
 // its paths), through which it shows: CSS filters the backdrop over the
 // border box, then clips it with the rest of the element. False: a clip
 // under a projection the export does not share.
-static bool foldGlassClips(SkiaCompositingLayer::Exported::Backdrop& glass, const SkiaCompositingLayer::ExportClips& innerClips, const SkiaCompositingLayer::ExportClipPaths& innerClipPaths, const TransformationMatrix& exportToPixels)
+bool SkiaCompositingLayer::foldGlassClips(Exported::Backdrop& glass, ExportClipSpan innerClips, ExportClipPathSpan innerClipPaths, const TransformationMatrix& exportToPixels)
 {
     auto same = [](const FloatRect& a, const FloatRect& b) {
         return std::abs(a.x() - b.x()) < 0.01f && std::abs(a.y() - b.y()) < 0.01f && std::abs(a.maxX() - b.maxX()) < 0.01f && std::abs(a.maxY() - b.maxY()) < 0.01f;
@@ -2087,7 +2176,7 @@ static bool foldGlassClips(SkiaCompositingLayer::Exported::Backdrop& glass, cons
 // (`innerClips`, each with its matrix to the page); none when the table
 // cannot say it (`unsaid`: what of its own it cannot; a map that turns or
 // stretches it, a clip that is not a rounded rect with it).
-std::optional<SkiaCompositingLayer::Exported::FixedImage> SkiaCompositingLayer::exportedFixedImage(const TransformationMatrix& toExport, const ExportClips& innerClips, const ExportClipPaths& innerClipPaths, const TransformationMatrix& exportToPixels, bool unsaid, float deviceScale) const
+std::optional<SkiaCompositingLayer::Exported::FixedImage> SkiaCompositingLayer::exportedFixedImage(const TransformationMatrix& toExport, ExportClipSpan innerClips, ExportClipPathSpan innerClipPaths, const TransformationMatrix& exportToPixels, bool unsaid, float deviceScale) const
 {
     if (!m_exportFixedImagePaint || !m_imageBackingStore || unsaid || !isAxisAligned(toExport))
         return std::nullopt;
@@ -2145,51 +2234,24 @@ std::optional<SkiaCompositingLayer::Exported::FixedImage> SkiaCompositingLayer::
     return fixed;
 }
 
-void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const ExportAncestry& ancestry, ExportWalk& walk, float deviceScale)
+// What this layer adds for itself and its subtree. Its clip-path clips it and
+// its subtree: a rect, rounded rect or ellipse as a clip, any other shape as
+// a path, with the mask layer's matrix. A mask image (mask-image, clip-path:
+// url()) is a raster the table cannot say. Inside what the embedder moves (an
+// export, a hole), and on it (`moved`), a clip moves with it: an inner one.
+SkiaCompositingLayer::ExportAncestry SkiaCompositingLayer::exportAncestryWithSelf(const ExportAncestry& ancestry, bool moved) const
 {
-    using Unrepresented = Exported::Unrepresented;
-    // Step 4: painted after a hole, outside every export, with no export or
-    // hole in it: an overlay, exported whole (as a mark would).
-    m_autoExported = false;
-    m_backdrop.exported = false;
-    m_exportFixedImageExported = false;
-    // Step 5: one with a backdrop-filter in it that reads past it is not
-    // exported whole; its layers are candidates in turn, until that backdrop
-    // is its overlay's own (what is behind an overlay is on the screen).
-    const bool automatic = walk.afterHole && !ancestry.inExport && !ancestry.hidden && isVisible() && !hasExportInSubtree() && !hasBackdropReachingOut();
-    if (automatic) {
-        static std::atomic<uint64_t> s_lastAutoExportID { 0 };
-        if (!m_autoExportID)
-            m_autoExportID = (uint64_t(1) << 63) | ++s_lastAutoExportID;
-        m_autoExported = true;
-        clearAutoExports();
-    } else if (walk.afterHole && !ancestry.inExport && !ancestry.hidden && !m_exportID && !m_exportHoleID && !ancestry.transparent && hasVisiblePaintableContent() && isVisible()) {
-        auto onPage = m_transforms.combined.mapRect(paintedLayerRect());
-        for (const auto& [clip, matrix] : ancestry.clips)
-            onPage.intersect(matrix.mapRect(clip.rect()));
-        for (auto& hole : walk.holesShown)
-            hole.covered |= hole.rect.intersects(onPage);
-    }
-    const bool exportsHere = m_exportID || automatic;
-    if (!exportsHere && !ancestry.inExport && m_transforms.inExport)
-        leaveExport();
-    // What this layer adds for itself and its subtree.
     ExportAncestry own = ancestry;
+    own.isPlane = false;
     own.opacity *= opacity();
-    // Its clip-path clips it and its subtree: a rect, rounded rect or ellipse
-    // as a clip, any other shape as a path, with the mask layer's matrix. A
-    // mask image (mask-image, clip-path: url()) is a raster the table cannot
-    // say.
-    // Inside what the embedder moves (an export, a hole), and on it, a clip
-    // moves with it: an inner one.
-    const bool moved = ancestry.inExport || exportsHere || m_exportHoleID;
-    auto& clipsHere = moved ? own.innerClips : own.clips;
-    auto& clipPathsHere = moved ? own.innerClipPaths : own.clipPaths;
+    own.paintRoot.opacityBelow *= opacity();
+    auto& clips = moved ? own.innerClips : own.clips;
+    auto& clipPaths = moved ? own.innerClipPaths : own.clipPaths;
     if (m_mask && m_mask->m_clipPath) {
         if (auto rect = roundedRectOfPath(*m_mask->m_clipPath, m_mask->m_clipShape))
-            clipsHere.append({ *rect, m_mask->m_transforms.combined });
+            clips.append({ *rect, m_mask->m_transforms.combined });
         else
-            clipPathsHere.append({ *m_mask->m_clipPath, m_mask->m_transforms.combined });
+            clipPaths.append({ *m_mask->m_clipPath, m_mask->m_transforms.combined });
     } else if (m_mask)
         own.masked = true;
     own.filtered |= !!filter();
@@ -2197,42 +2259,237 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     own.reflected |= !!m_replica;
     own.hidden |= hidesSubtree();
     own.transparent |= opacity() < s_opacityVisibilityThreshold;
+    return own;
+}
+
+// Then its clip of its children, as paintSelfAndChildren() applies it.
+SkiaCompositingLayer::ExportAncestry SkiaCompositingLayer::exportAncestryOfChildren(const ExportAncestry& withSelf, bool moved) const
+{
+    ExportAncestry forChildren = withSelf;
+    // #101: its children's glass reads what it paints.
+    forChildren.belowBackdropRoot |= m_isBackdropRoot;
+    auto& childClips = moved ? forChildren.innerClips : forChildren.clips;
+    if (!m_preserves3D && m_contentsRectClipsDescendants && (m_contentsClippingRect.hasNonZeroRadii() || !m_contentsClippingRect.rect().contains(m_contentsRect)))
+        childClips.append({ m_contentsClippingRect, m_transforms.combined });
+    else if (!m_preserves3D && m_masksToBounds) {
+        auto matrix = m_transforms.combined;
+        matrix.translate(m_boundsOrigin.x(), m_boundsOrigin.y());
+        childClips.append({ FloatRoundedRect(m_rect), matrix });
+    }
+    return forChildren;
+}
+
+// In paint order: the children in theirs, the planes of a 3D rendering
+// context in the order they are sorted in.
+void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const ExportAncestry& ancestry, ExportWalk& walk, float deviceScale)
+{
+    if (m_preserves3D && (ancestry.inExport ? m_exportSplits3D : walk.afterHole || hasExportInSubtree()))
+        collectExported3DRenderingContext(exported, ancestry, walk, deviceScale);
+    else
+        collectExportedLayer(exported, ancestry, walk, deviceScale, ExportSelfOnly::No);
+}
+
+// Step 4: the 3D rendering context it establishes, plane by plane, in the
+// order WebKit paints them in (paintWith3DRenderingContext()); what that does
+// not paint first (hidden planes, whose holes keep an entry). A layer that
+// preserves 3D is a plane with its own content alone. A plane that others
+// cross is painted in pieces, split where they cross it; the table lists it
+// once, where its last piece is painted, and says so if that is over
+// something painted above another piece (D7).
+void SkiaCompositingLayer::collectExported3DRenderingContext(Vector<Exported>& exported, const ExportAncestry& ancestry, ExportWalk& walk, float deviceScale)
+{
+    struct Plane {
+        SkiaCompositingLayer* layer;
+        ExportAncestry ancestry;
+        std::optional<size_t> paintedLast;
+        bool crossed { false };
+    };
+    Vector<Plane> planes;
+    auto addPlanes = [&](auto& self, SkiaCompositingLayer& layer, ExportAncestry&& ancestry) -> void {
+        if (ancestry.inExport) {
+            ancestry.isPlane = true;
+            ancestry.paintRoot = { };
+        }
+        if (layer.m_preserves3D) {
+            const bool marked = layer.m_exportID && !ancestry.inExport;
+            const bool moved = marked || ancestry.inExport || layer.m_exportHoleID;
+            auto forChildren = layer.exportAncestryOfChildren(layer.exportAncestryWithSelf(ancestry, moved), moved);
+            if (marked)
+                forChildren.inExport = &layer;
+            planes.append({ &layer, WTF::move(ancestry), std::nullopt });
+            for (auto& child : layer.m_children)
+                self(self, child.get(), ExportAncestry(forChildren));
+        } else
+            planes.append({ &layer, WTF::move(ancestry), std::nullopt });
+    };
+    addPlanes(addPlanes, *this, ExportAncestry(ancestry));
+
+    Vector<SkiaCompositingLayer3DRenderingContext::Layer> layers;
+    collect3DRenderingContextLayers(layers, PlaneSpace::Page);
+    Vector<std::pair<Plane*, std::optional<SkPath>>> painted;
+    SkiaCompositingLayer3DRenderingContext::paint(WTF::move(layers), [&](SkiaCompositingLayer& layer, std::optional<SkPath> piece) {
+        auto index = planes.findIf([&](const auto& plane) { return plane.layer == &layer; });
+        if (index == notFound)
+            return;
+        planes[index].paintedLast = painted.size();
+        painted.append({ &planes[index], WTF::move(piece) });
+    });
+
+    // The device pixels a piece, or a whole plane, covers.
+    static constexpr int beyondAnyPage = 1 << 14;
+    auto covers = [](const auto& plane, const std::optional<SkPath>& piece) {
+        const auto path = piece ? *piece : SkPath::Rect(SkRect(plane->layer->m_rect)).makeTransform(SkM44(plane->layer->m_transforms.combined).asM33());
+        SkRegion region;
+        region.setPath(path, SkRegion(SkIRect::MakeLTRB(-beyondAnyPage, -beyondAnyPage, beyondAnyPage, beyondAnyPage)));
+        return region;
+    };
+    for (size_t i = 0; i < painted.size(); ++i) {
+        auto& [plane, piece] = painted[i];
+        if (!piece || plane->crossed || i == *plane->paintedLast)
+            continue;
+        const auto region = covers(plane, piece);
+        for (size_t j = i + 1; j < *plane->paintedLast && !plane->crossed; ++j) {
+            if (painted[j].first != plane && region.intersects(covers(painted[j].first, painted[j].second)))
+                plane->crossed = true;
+        }
+    }
+
+    const size_t first = exported.size();
+    auto collect = [&](Plane& plane) {
+        const size_t from = exported.size();
+        plane.layer->collectExportedLayer(exported, plane.ancestry, walk, deviceScale, plane.layer->m_preserves3D ? ExportSelfOnly::Yes : ExportSelfOnly::No);
+        if (!plane.crossed)
+            return;
+        for (size_t i = from; i < exported.size(); ++i)
+            exported[i].unrepresented.add(Exported::Unrepresented::Order);
+    };
+    for (auto& plane : planes) {
+        if (!plane.paintedLast)
+            collect(plane);
+    }
+    for (size_t i = 0; i < painted.size(); ++i) {
+        if (i == *painted[i].first->paintedLast)
+            collect(*painted[i].first);
+    }
+    // Split in an export, they come after the segment it is in.
+    if (ancestry.inExport) {
+        for (size_t i = first; i < exported.size(); ++i)
+            exported[i].after = m_exportSegment;
+    }
+}
+
+// E1-H: where its content covers what its paint root paints under it, in that
+// root's pixels, so the parts are cut around it: what of the content its
+// clips show (below the root's own), less the rows their corners round, which
+// show what is under them. None where CSS shows what is under it all over
+// (an opacity), or where it is not a rect on the root's axes; the parts are
+// then whole.
+std::optional<FloatRect> SkiaCompositingLayer::exportCutAround(const ExportAncestry& withSelf) const
+{
+    const auto& root = withSelf.paintRoot;
+    const auto toRoot = onPlane(paintTransform());
+    if (root.opacityBelow != 1 || withSelf.innerClipPaths.size() > root.clipPathsToIt || !isAxisAligned(toRoot))
+        return std::nullopt;
+    auto square = [](const FloatRoundedRect& clip) {
+        auto rect = clip.rect();
+        const auto& radii = clip.radii();
+        rect.shiftYEdgeTo(rect.y() + std::min(std::max(radii.topLeft().height(), radii.topRight().height()), rect.height()));
+        rect.shiftMaxYEdgeTo(std::max(rect.y(), rect.maxY() - std::max(radii.bottomLeft().height(), radii.bottomRight().height())));
+        return rect;
+    };
+    auto cut = m_exportHoleContents;
+    if (!m_exportHoleClip.rect().isEmpty())
+        cut.intersect(square(m_exportHoleClip));
+    cut = toRoot.mapRect(cut);
+    for (const auto& [clip, clipMatrix] : withSelf.innerClips.span().subspan(root.clipsToIt)) {
+        auto clipToRoot = root.toPixels;
+        clipToRoot.multiply(onPlane(clipMatrix));
+        if (!isAxisAligned(clipToRoot))
+            return std::nullopt;
+        // Through the page and back, which rounds: an edge of the content
+        // must not move with it.
+        auto rect = square(mapAxisAligned(clipToRoot, clip));
+        rect.inflate(0.01f);
+        cut.intersect(rect);
+    }
+    return cut;
+}
+
+// A layer and its subtree, or (ExportSelfOnly, one that preserves 3D) its own
+// content: what of it is an entry, in paint order.
+void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, const ExportAncestry& ancestry, ExportWalk& walk, float deviceScale, ExportSelfOnly selfOnly)
+{
+    using Unrepresented = Exported::Unrepresented;
+    m_autoExported = false;
+    m_paintedApart = false;
+    m_backdrop.exported = false;
+    m_exportFixedImageExported = false;
+    if (!ancestry.inExport)
+        m_exportSplits3D = false;
+    // Step 4: painted after a hole, outside every export, with no export or
+    // hole in it: an overlay, exported whole (as a mark would). One too
+    // transparent to be painted, or with nothing to paint, still takes the
+    // pointer.
+    // Step 5: one with a backdrop-filter in it that reads past it is not
+    // exported whole; its layers are candidates in turn, until that backdrop
+    // is its overlay's own (what is behind an overlay is on the screen).
+    const bool marked = m_exportID && !ancestry.inExport;
+    const bool canBeOverlay = walk.afterHole && !ancestry.inExport && !ancestry.hidden && !m_exportID && !m_exportHoleID;
+    bool automatic = false;
+    if (canBeOverlay && selfOnly == ExportSelfOnly::Yes)
+        automatic = hasVisiblePaintableContent() || (m_visible && !m_exportInput.isEmpty());
+    else if (canBeOverlay)
+        automatic = (isVisible() || takesInputInSubtree()) && !hasExportInSubtree() && !hasBackdropReachingOut();
+    if (automatic) {
+        static std::atomic<uint64_t> s_lastAutoExportID { 0 };
+        if (!m_autoExportID)
+            m_autoExportID = (uint64_t(1) << 63) | ++s_lastAutoExportID;
+        m_autoExported = true;
+        if (selfOnly == ExportSelfOnly::No)
+            clearPaintedApart();
+    } else if (canBeOverlay && !ancestry.transparent && hasVisiblePaintableContent() && isVisible()) {
+        auto onPage = m_transforms.combined.mapRect(paintedLayerRect());
+        for (const auto& [clip, matrix] : ancestry.clips)
+            onPage.intersect(matrix.mapRect(clip.rect()));
+        for (auto& hole : walk.holesShown)
+            hole.covered |= hole.rect.intersects(onPage);
+    }
+    const bool isPaintRoot = marked || automatic || ancestry.isPlane;
+    if (!isPaintRoot && !ancestry.inExport && m_transforms.inExport)
+        leaveExport();
+    const bool moved = marked || automatic || ancestry.inExport || m_exportHoleID;
+    const auto own = exportAncestryWithSelf(ancestry, moved);
     // Neither the backdrop-filter nor the fixed background of a hidden
     // element in an export is drawn, in its pixels or by the embedder (nor
     // said to be missing).
     const bool ownHidden = own.hidden || !isOwnContentVisible();
-    m_backdrop.exported = ownHidden && (ancestry.inExport || exportsHere);
+    m_backdrop.exported = ownHidden && (ancestry.inExport || isPaintRoot);
 
-    // Step 5: a glass that starts a segment of the export it is in: its
-    // border box in the export's pixels, its chain with a blur's deviation
+    // Step 5: what starts a segment of the paint root it is under. Glass: its
+    // border box in the root's pixels, its chain with a blur's deviation
     // in those pixels, and (#95) the clips between them: folded into the
     // box where they hold it, else its own clip, and its own opacity. None
     // (the table cannot say it, a check fails): a filter with no step, a map
-    // that turns or stretches it, a mask image, a 3D rendering context it is
-    // sorted in, a clip under a projection, or (#101) a backdrop root above
-    // its export, whose content it reads rather than the screen.
-    if (ancestry.exportSegments && m_exportSegment && ancestry.exportSegments->glass[m_exportSegment - 1] == this) {
-        auto& glass = (*ancestry.exportGlass)[m_exportSegment - 1];
-        glass = std::nullopt;
-        const auto toExport = onPlane(paintTransform());
-        // Its fixed background, under its pixels: the same limits as its
-        // glass but a clip that cuts it, which is its clip.
-        if (m_exportFixedImagePaint && !ownHidden) {
-            auto& image = (*ancestry.exportImages)[m_exportSegment - 1];
-            image = exportedFixedImage(toExport, own.innerClips, own.innerClipPaths, ancestry.exportToPixels, opacity() != 1 || (m_mask && !m_mask->m_clipPath) || sharesAncestor3DRenderingContext(), deviceScale);
+    // that turns or stretches it, a mask image, a clip under a projection, or
+    // (#101) a backdrop root above the paint root, whose content it reads
+    // rather than the screen. Its fixed background goes under its pixels,
+    // with the same limits but a clip that cuts it, which is its clip.
+    if (const auto& root = own.paintRoot; !isPaintRoot && root.segments && m_exportSegment && root.segments->starts[m_exportSegment - 1].layer == this && !ownHidden) {
+        const auto clips = own.innerClips.span().subspan(root.clipsAbove);
+        const auto clipPaths = own.innerClipPaths.span().subspan(root.clipPathsAbove);
+        const bool isMasked = m_mask && !m_mask->m_clipPath;
+        const auto toRoot = onPlane(paintTransform());
+        if (m_exportFixedImagePaint) {
+            auto& image = (*root.images)[m_exportSegment - 1];
+            image = exportedFixedImage(toRoot, clips, clipPaths, root.toPixels, opacity() != 1 || isMasked, deviceScale);
             m_exportFixedImageExported = !!image;
         }
-    }
-    if (m_exportStartsGlass && !ownHidden && ancestry.exportSegments && m_exportSegment && ancestry.exportSegments->glass[m_exportSegment - 1] == this) {
-        auto& glass = (*ancestry.exportGlass)[m_exportSegment - 1];
-        const auto toExport = onPlane(paintTransform());
-        const auto unit = toExport.mapRect(FloatRect(0, 0, 1, 1));
-        const bool plain = m_backdrop.steps && isAxisAligned(toExport) && std::abs(unit.width() - unit.height()) <= 1e-3f * unit.width()
-            && !(m_mask && !m_mask->m_clipPath) && !sharesAncestor3DRenderingContext() && !ancestry.exportBelowBackdropRoot;
-        if (plain) {
+        const auto unit = toRoot.mapRect(FloatRect(0, 0, 1, 1));
+        if (m_exportStartsGlass && m_backdrop.steps && isAxisAligned(toRoot) && std::abs(unit.width() - unit.height()) <= 1e-3f * unit.width()
+            && !isMasked && !ancestry.paintRootBelowBackdropRoot) {
             Exported::Backdrop backdrop;
-            backdrop.rect = mapAxisAligned(toExport, m_backdrop.clipRect);
-            if (foldGlassClips(backdrop, own.innerClips, own.innerClipPaths, ancestry.exportToPixels)) {
+            backdrop.rect = mapAxisAligned(toRoot, m_backdrop.clipRect);
+            if (foldGlassClips(backdrop, clips, clipPaths, root.toPixels)) {
                 backdrop.id = m_exportBackdropID;
                 backdrop.steps = *m_backdrop.steps;
                 for (auto& step : backdrop.steps) {
@@ -2240,43 +2497,38 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
                         step.values[0] *= unit.width();
                 }
                 backdrop.opacity = opacity();
-                glass = WTF::move(backdrop);
+                (*root.glass)[m_exportSegment - 1] = WTF::move(backdrop);
                 m_backdrop.exported = true;
             }
         }
     }
 
+    auto scaled = [deviceScale](const FloatRect& rect) {
+        return FloatRect(rect.x() * deviceScale, rect.y() * deviceScale, rect.width() * deviceScale, rect.height() * deviceScale);
+    };
+    // What is in this paint root, in paint order, each after a segment of it.
+    Vector<Exported> inside;
     if (m_exportHoleID) {
         Exported hole;
         hole.kind = Exported::Kind::Hole;
         hole.id = m_exportHoleID;
         hole.layer = this;
+        hole.after = isPaintRoot ? 0 : m_exportSegment;
         hole.opacity = own.opacity;
         hole.hidden = ownHidden;
         // The clips from outside what is moved with it, and from inside (its
         // own clip-path and its content's clip too: the window is the
         // hole's content).
         resolveExportedProperties(hole, m_transforms.combined, deviceScale, own.clips, own.clipPaths);
-        auto inner = own.innerClips;
-        if (!m_exportHoleClip.rect().isEmpty())
-            inner.append({ m_exportHoleClip, m_transforms.combined });
-        resolveExportedClips(hole, inner, own.innerClipPaths, nullptr, hole.innerClip);
-        hole.rect = FloatRect(m_exportHoleContents.x() * deviceScale, m_exportHoleContents.y() * deviceScale, m_exportHoleContents.width() * deviceScale, m_exportHoleContents.height() * deviceScale);
-        // What of the content shows: its rect inside its clip (a replaced
-        // element's content larger than its box is clipped to it), which
-        // the export's parts are cut around.
-        hole.shown = hole.rect;
-        hole.cut = hole.rect;
-        if (!m_exportHoleClip.rect().isEmpty()) {
-            auto clip = m_exportHoleClip.rect();
-            hole.shown.intersect(FloatRect(clip.x() * deviceScale, clip.y() * deviceScale, clip.width() * deviceScale, clip.height() * deviceScale));
-            const auto& radii = m_exportHoleClip.radii();
-            auto top = std::max(radii.topLeft().height(), radii.topRight().height());
-            auto bottom = std::max(radii.bottomLeft().height(), radii.bottomRight().height());
-            clip.shiftYEdgeTo(clip.y() + std::min(top, clip.height()));
-            clip.shiftMaxYEdgeTo(std::max(clip.y(), clip.maxY() - bottom));
-            hole.cut.intersect(FloatRect(clip.x() * deviceScale, clip.y() * deviceScale, clip.width() * deviceScale, clip.height() * deviceScale));
+        if (!hole.hidden) {
+            auto inner = own.innerClips;
+            if (!m_exportHoleClip.rect().isEmpty())
+                inner.append({ m_exportHoleClip, m_transforms.combined });
+            resolveExportedClips(hole, inner, own.innerClipPaths, nullptr, hole.innerClip);
+            for (const auto& rect : m_exportInput)
+                hole.input.append(enclosingIntRect(scaled(FloatRect(rect))));
         }
+        hole.rect = scaled(m_exportHoleContents);
         hole.request = m_exportHoleRequest.scaled(deviceScale);
         if (m_exportHoleNatural)
             hole.natural = m_exportHoleNatural->scaled(deviceScale);
@@ -2289,40 +2541,40 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         if (own.reflected)
             hole.unrepresented.add(Unrepresented::Reflection);
         if (!hole.hidden) {
-            auto shownOnPage = hole.transform.mapRect(hole.shown);
+            // What of the content shows (a replaced element's content larger
+            // than its box is clipped to it).
+            auto shown = hole.rect;
+            if (!m_exportHoleClip.rect().isEmpty())
+                shown.intersect(scaled(m_exportHoleClip.rect()));
+            auto shownOnPage = hole.transform.mapRect(shown);
             if (hole.clip)
                 shownOnPage.intersect(*hole.clip);
             walk.holesShown.append({ this, shownOnPage });
+            if (auto* cut = own.paintRoot.cut; cut && !isPaintRoot && !cut->met) {
+                cut->met = true;
+                cut->around = exportCutAround(own);
+            }
         }
-        exported.append(WTF::move(hole));
+        (isPaintRoot ? inside : exported).append(WTF::move(hole));
         walk.afterHole = true;
     }
 
-    // Its clip of its children, as paintSelfAndChildren() applies it.
-    ExportAncestry forChildren = own;
-    // #101: its children's glass reads what it paints.
-    forChildren.belowBackdropRoot |= m_isBackdropRoot;
-    auto& childClips = moved ? forChildren.innerClips : forChildren.clips;
-    const bool contentsRectClipsDescendants = !m_preserves3D && m_contentsRectClipsDescendants && (m_contentsClippingRect.hasNonZeroRadii() || !m_contentsClippingRect.rect().contains(m_contentsRect));
-    if (contentsRectClipsDescendants)
-        childClips.append({ m_contentsClippingRect, m_transforms.combined });
-    else if (!m_preserves3D && m_masksToBounds) {
-        auto matrix = m_transforms.combined;
-        matrix.translate(m_boundsOrigin.x(), m_boundsOrigin.y());
-        childClips.append({ FloatRoundedRect(m_rect), matrix });
-    }
-
-    if (!exportsHere || ancestry.inExport) {
+    auto forChildren = exportAncestryOfChildren(own, moved);
+    if (!isPaintRoot) {
+        if (selfOnly == ExportSelfOnly::Yes)
+            return;
         for (auto& child : m_children)
             child->collectExported(exported, forChildren, walk, deviceScale);
         return;
     }
 
-    // An overlay that paints nothing and takes no pointer (an empty layer)
-    // is left to the page, where it paints nothing either.
-    if (automatic && exportedBounds(std::nullopt).isEmpty()) {
+    // An overlay too transparent to be painted has no pixels; one that paints
+    // nothing and takes no pointer (an empty layer) is left to the page,
+    // where it paints nothing either.
+    const bool hasPixels = !automatic || !own.transparent;
+    if (automatic && (!hasPixels || exportedRegion(std::nullopt).isEmpty())) {
         Region input;
-        collectExportInput(input);
+        collectExportInput(input, std::nullopt, std::nullopt, true);
         if (input.isEmpty()) {
             m_autoExported = false;
             if (m_transforms.inExport)
@@ -2331,18 +2583,23 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         }
     }
 
-    // An export: its own opacity, filter and mask are its pixels' (painted)
-    // except the opacity, which is the embedder's; its ancestors' are the
-    // table's. Its holes follow it in the table.
+    // A paint root: an export, or a plane in one. Its own opacity, filter and
+    // mask are its pixels' (painted) except the opacity, which is the
+    // embedder's; its ancestors' are the table's. What is in it follows it
+    // in the table.
+    m_paintedApart = true;
     Exported entry;
     entry.kind = Exported::Kind::Contents;
-    entry.id = exportID();
-    entry.overlay = automatic;
+    const auto& exportedAs = ancestry.inExport ? *ancestry.inExport : *this;
+    entry.id = exportedAs.m_exportID ? exportedAs.m_exportID : exportedAs.m_autoExportID;
+    entry.overlay = exportedAs.m_autoExported;
     entry.layer = this;
     entry.opacity = own.opacity;
-    entry.hidden = own.hidden;
+    entry.hidden = selfOnly == ExportSelfOnly::Yes ? ownHidden : own.hidden;
     resolveExportedProperties(entry, m_transforms.combined, deviceScale, ancestry.clips, ancestry.clipPaths);
-    enterExport(entry.toPixels, deviceScale);
+    if (!entry.hidden)
+        resolveExportedClips(entry, ancestry.innerClips, ancestry.innerClipPaths, nullptr, entry.innerClip);
+    enterExport(deviceScale);
     if (ancestry.masked)
         entry.unrepresented.add(Unrepresented::Mask);
     if (ancestry.filtered)
@@ -2352,37 +2609,37 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         entry.unrepresented.add(Unrepresented::Blend);
     if (ancestry.reflected)
         entry.unrepresented.add(Unrepresented::Reflection);
-    if (m_exportBox)
-        entry.rect = FloatRect(m_exportBox->x() * deviceScale, m_exportBox->y() * deviceScale, m_exportBox->width() * deviceScale, m_exportBox->height() * deviceScale);
+    if (marked && m_exportBox)
+        entry.rect = scaled(*m_exportBox);
 
-    // Step 5: its segments (one, unless glass in it reads past it).
+    // Its segments (one, unless something is drawn between them).
     ExportSegments segments;
-    assignExportSegments(segments, false, true);
+    if (selfOnly == ExportSelfOnly::Yes)
+        m_exportSegment = m_exportSegmentLast = 0;
+    else
+        assignExportSegments(segments, std::nullopt, true);
     Vector<std::optional<Exported::Backdrop>> glass(segments.last);
     Vector<std::optional<Exported::FixedImage>> images(segments.last);
+    ExportAncestry::Cut cut;
 
-    Vector<Exported> holes;
-    forChildren.inExport = this;
-    forChildren.exportToPixels = entry.toPixels;
-    forChildren.exportBelowBackdropRoot = ancestry.belowBackdropRoot;
-    forChildren.exportSegments = &segments;
-    forChildren.exportGlass = &glass;
-    forChildren.exportImages = &images;
-    for (auto& child : m_children)
-        child->collectExported(holes, forChildren, walk, deviceScale);
+    if (selfOnly == ExportSelfOnly::No) {
+        if (!ancestry.inExport)
+            forChildren.inExport = this;
+        forChildren.paintRoot = { entry.toPixels, &segments, &glass, &images, ancestry.innerClips.size(), ancestry.innerClipPaths.size(), forChildren.innerClips.size(), forChildren.innerClipPaths.size(), 1, &cut };
+        forChildren.paintRootBelowBackdropRoot = ancestry.belowBackdropRoot;
+        for (auto& child : m_children)
+            child->collectExported(inside, forChildren, walk, deviceScale);
+    }
     // Step 5: its own backdrop-filter reads what is behind it on the
-    // screen: left unpainted, and said, for the embedder to draw. One in its
-    // subtree that reads past it (in a marked export: overlays are split at
-    // them) would see only the export's pixels. A 3D rendering context an
-    // ancestor establishes, which an overlay shares with the page, is no
-    // longer sorted with it (one it establishes itself is painted whole).
+    // screen: left unpainted, and said, for the embedder to draw.
     // #95: its own clip-path clips its glass too (its opacity is the
     // entry's); a mask image does not go in the table. #101: under a
     // backdrop root above it, it reads that root's content, not the screen.
-    if (m_backdrop.filter && !ownHidden) {
+    if (m_backdrop.filter && !ownHidden && !entry.hidden) {
         Exported::Backdrop backdrop;
         backdrop.rect = mapAxisAligned(TransformationMatrix().scale(deviceScale), m_backdrop.clipRect);
-        if (m_backdrop.steps && !(m_mask && !m_mask->m_clipPath) && !ancestry.belowBackdropRoot && foldGlassClips(backdrop, own.innerClips, own.innerClipPaths, entry.toPixels)) {
+        if (m_backdrop.steps && !(m_mask && !m_mask->m_clipPath) && !ancestry.belowBackdropRoot
+            && foldGlassClips(backdrop, own.innerClips.span().subspan(ancestry.innerClips.size()), own.innerClipPaths.span().subspan(ancestry.innerClipPaths.size()), entry.toPixels)) {
             backdrop.id = m_exportBackdropID;
             backdrop.steps = *m_backdrop.steps;
             for (auto& step : backdrop.steps) {
@@ -2396,7 +2653,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     }
     // Step 5: its own fixed background, under its pixels; and one in it
     // that is painted with them (RenderLayerBacking says so).
-    if (m_exportFixedImagePaint && !ownHidden) {
+    if (m_exportFixedImagePaint && !ownHidden && !entry.hidden) {
         entry.fixedImage = exportedFixedImage(TransformationMatrix().scale(deviceScale), { }, { }, entry.toPixels, false, deviceScale);
         m_exportFixedImageExported = !!entry.fixedImage;
         if (!entry.fixedImage)
@@ -2406,88 +2663,81 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         entry.unrepresented.add(Unrepresented::Fixed);
     if (segments.broken)
         entry.unrepresented.add(Unrepresented::Group);
-    if (automatic && sharesAncestor3DRenderingContext())
-        entry.unrepresented.add(Unrepresented::Order);
+    if (segments.backdropBroken)
+        entry.unrepresented.add(Unrepresented::Backdrop);
 
-    // E1-H: the parts are cut around its first hole, in its pixels, when the
-    // hole is on its axes there (only moved or scaled inside it). A hidden
-    // one covers none of them.
-    std::optional<FloatRect> cut;
-    for (const auto& hole : holes) {
-        if (hole.kind != Exported::Kind::Hole || hole.hidden)
-            continue;
-        auto holeToExport = onPlane(hole.layer->paintTransform());
-        holeToExport.scale(1 / deviceScale);
-        if (isAxisAligned(holeToExport))
-            cut = holeToExport.mapRect(hole.cut);
-        else
-            entry.unrepresented.add(Unrepresented::Hole);
-        break;
-    }
-    const bool segmented = segments.last > 0;
-    auto segment = [&](unsigned s) -> std::optional<unsigned> {
-        return segmented ? std::optional<unsigned>(s) : std::nullopt;
-    };
-    entry.segmented = segmented;
-    if (!entry.hidden)
-        entry.bounds = exportedBounds(segment(0));
-    Region input;
-    if (!entry.hidden)
-        collectExportInput(input);
-    entry.input = input.rects();
-    // Each later segment: the same layer, its pixels what that segment
-    // paints, its glass the one that starts it. The export's input is on its
-    // first entry (where it takes the pointer, whatever order it paints in).
-    Vector<Exported> later;
+    // Each segment: the same layer, its pixels and its input what that
+    // segment paints, its glass or fixed background what starts it. The parts
+    // are cut around the window (E1-H), but those of a segment that paints
+    // after a hole, above it.
+    entry.segmented = segments.last;
+    Vector<Exported> entries;
+    entries.append(entry);
     for (unsigned s = 1; s <= segments.last; ++s) {
-        Exported next;
-        next.kind = Exported::Kind::Contents;
-        next.id = entry.id;
+        auto next = entry;
         next.segment = s;
-        next.segmented = true;
-        next.layer = this;
-        next.transform = entry.transform;
-        next.toPixels = entry.toPixels;
-        next.opacity = entry.opacity;
-        next.hidden = entry.hidden;
-        next.clip = entry.clip;
-        next.outerClip = entry.outerClip;
-        next.unrepresented = entry.unrepresented;
-        next.rect = entry.rect;
-        auto* start = segments.glass[s - 1];
-        const bool startHidden = entry.hidden || !start->isOwnContentVisible();
-        if (glass[s - 1])
-            next.backdrop = WTF::move(glass[s - 1]);
-        else if (start->m_exportStartsGlass && !startHidden)
-            next.unrepresented.add(Unrepresented::Backdrop);
-        if (images[s - 1])
-            next.fixedImage = WTF::move(images[s - 1]);
-        else if (start->m_exportFixedImagePaint && !startHidden)
-            next.unrepresented.add(Unrepresented::Fixed);
-        if (!next.hidden)
-            next.bounds = exportedBounds(s);
-        next.parts = exportedParts(next.bounds, cut);
-        next.damage = exportedDamage(next.bounds, s);
-        later.append(WTF::move(next));
+        next.backdrop = WTF::move(glass[s - 1]);
+        next.fixedImage = WTF::move(images[s - 1]);
+        const auto& start = *segments.starts[s - 1].layer;
+        if (!entry.hidden && start.isOwnContentVisible()) {
+            if (start.m_exportStartsGlass && !next.backdrop)
+                next.unrepresented.add(Unrepresented::Backdrop);
+            if (start.m_exportFixedImagePaint && !next.fixedImage)
+                next.unrepresented.add(Unrepresented::Fixed);
+        }
+        entries.append(WTF::move(next));
     }
-    entry.parts = exportedParts(entry.bounds, cut);
-    entry.damage = exportedDamage(entry.bounds, segment(0));
+    for (auto& segment : entries) {
+        const auto which = entry.segmented ? std::optional { segment.segment } : std::nullopt;
+        if (!segment.hidden) {
+            if (hasPixels) {
+                const auto region = exportedRegion(which);
+                segment.bounds = region.bounds();
+                if (segment.segment && segments.starts[segment.segment - 1].afterHole)
+                    segment.parts = separateRects(region);
+                else
+                    segment.parts = exportedParts(segment.bounds, cut.around);
+            }
+            Region input;
+            collectExportInput(input, which, std::nullopt, true);
+            segment.input = input.rects();
+        }
+        segment.damage = exportedDamage(segment.bounds, which);
+    }
     if (m_exportRectTrackers.size() > segments.last + 1)
         m_exportRectTrackers.shrink(segments.last + 1);
-    // In paint order: each segment, then the holes painted in it.
-    auto holesIn = [&](unsigned s) {
-        for (auto& hole : holes) {
-            if (hole.layer && hole.layer->m_exportSegment == s)
-                exported.append(WTF::move(hole));
+
+    // In paint order: each segment, then what is painted after it. The
+    // export's first entry is always there; others only with something to
+    // draw or press, or say.
+    for (auto& segment : entries) {
+        const auto s = segment.segment;
+        if ((!s && !ancestry.isPlane) || !segment.parts.isEmpty() || !segment.input.isEmpty() || segment.backdrop || segment.fixedImage)
+            exported.append(WTF::move(segment));
+        for (auto& item : inside) {
+            if (item.layer && item.after == s)
+                exported.append(WTF::move(item));
         }
-    };
-    exported.append(WTF::move(entry));
-    holesIn(0);
-    for (auto& next : later) {
-        const auto s = next.segment;
-        exported.append(WTF::move(next));
-        holesIn(s);
     }
+}
+
+// What a region covers, as rects apart from each other, each around what
+// touches: a button in each corner of a window, not the window.
+Vector<IntRect, 4> SkiaCompositingLayer::separateRects(const Region& region)
+{
+    Vector<IntRect, 4> separate;
+    for (auto rect : region.rects()) {
+        size_t touching;
+        while ((touching = separate.findIf([&](auto other) {
+            other.inflate(1);
+            return other.intersects(rect);
+        })) != notFound) {
+            rect.unite(separate[touching]);
+            separate.removeAt(touching);
+        }
+        separate.append(rect);
+    }
+    return separate;
 }
 
 // E1-H: the bands around the hole (top and bottom at full width, then the
@@ -2514,40 +2764,41 @@ Vector<IntRect, 4> SkiaCompositingLayer::exportedParts(const IntRect& bounds, co
     return parts;
 }
 
-// #93: this layer, an export's root, and its subtree get their matrices to
-// the export's pixels, which they are painted, bounded and damaged with: what
-// the root's place on the page is not part of, so moving it changes no pixel
-// (Chromium keeps damage in each render surface's space likewise). Not
-// through the page and back (`toPixels`): its rounding would move an edge
-// on a whole pixel into the next, and so the parts. Only a root in 3D whose
-// children are off its plane (it preserves 3D, or its anchor is off the plane)
-// needs that: what they look like on its plane does change as it turns.
-void SkiaCompositingLayer::enterExport(const TransformationMatrix& toPixels, float deviceScale)
+// #93: this layer, a paint root, and what it paints get their matrices to
+// the root's pixels, which they are painted, bounded and damaged with: what
+// the root's place on the page is not part of, so moving or turning it
+// changes no pixel (Chromium keeps damage in each render surface's space
+// likewise). Not through the page and back: its rounding would move an edge
+// on a whole pixel into the next, and so the parts, and edge-on there is no
+// way back.
+void SkiaCompositingLayer::enterExport(float deviceScale)
 {
-    auto root = TransformationMatrix().scale(deviceScale);
-    if ((m_preserves3D || m_anchorPoint.z()) && m_transforms.combined != onPlane(m_transforms.combined))
-        root = TransformationMatrix(toPixels).multiply(m_transforms.combined);
     FloatPoint origin(m_anchorPoint.x(), m_anchorPoint.y());
     origin.scale(m_rect.size().width(), m_rect.size().height());
-    placeInExport(root.translate3d(origin.x(), origin.y(), m_anchorPoint.z()));
+    placeInExport(TransformationMatrix().scale(deviceScale).translate3d(origin.x(), origin.y(), m_anchorPoint.z()), true);
 }
 
-void SkiaCompositingLayer::placeInExport(TransformationMatrix anchored)
+void SkiaCompositingLayer::placeInExport(TransformationMatrix anchored, bool isRoot)
 {
+    // Its planes are paint roots, and so is it (step 4).
+    if (!isRoot && m_exportSplits3D)
+        return;
     auto [self, forChildren] = transformsForSelfAndChildren(anchored);
     if (m_transforms.inExport != self) {
         m_transforms.inExport = self;
         damageWholeLayer();
     }
+    if (isRoot && m_preserves3D)
+        return;
     // As computeTransformsAndAnimations() walks them.
     if (m_mask) {
         auto& maskParent = m_replicatedLayer ? *m_replicatedLayer : *this;
-        m_mask->placeInExport(m_mask->anchoredTransform(maskParent.paintTransform(), m_mask->localTransform()));
+        m_mask->placeInExport(m_mask->anchoredTransform(maskParent.paintTransform(), m_mask->localTransform()), false);
     }
     if (m_replica)
-        m_replica->placeInExport(m_replica->anchoredTransform(self, m_replica->localTransform()));
+        m_replica->placeInExport(m_replica->anchoredTransform(self, m_replica->localTransform()), false);
     for (auto& child : m_children)
-        child->placeInExport(child->anchoredTransform(forChildren, child->localTransform()));
+        child->placeInExport(child->anchoredTransform(forChildren, child->localTransform()), false);
 }
 
 // Painted into the page again.
@@ -2565,9 +2816,11 @@ void SkiaCompositingLayer::leaveExport()
         child->leaveExport();
 }
 
-// What it and its subtree paint, in its pixels, filter outsets included.
-IntRect SkiaCompositingLayer::exportedBounds(std::optional<unsigned> segment)
+// What this paint root paints, in its pixels, filter outsets included.
+Region SkiaCompositingLayer::exportedRegion(std::optional<unsigned> segment)
 {
+    if (m_preserves3D)
+        return hasVisiblePaintableContent() ? enclosingIntRect(paintTransform().mapRect(paintedLayerRect())) : IntRect();
     ComputeOverlapRegionData data {
         .mode = ComputeOverlapRegionMode::Union,
         .clipBounds = IntRect(-(1 << 20), -(1 << 20), 1 << 21, 1 << 21),
@@ -2577,25 +2830,40 @@ IntRect SkiaCompositingLayer::exportedBounds(std::optional<unsigned> segment)
         .exportSegment = segment
     };
     computeOverlapRegions(data, { }, IncludesReplica::Yes);
-    return data.overlapRegion.bounds();
+    return data.overlapRegion;
 }
 
-// X2b: the event regions of this layer and its subtree, in the export's
-// pixels, as the scrolling tree hit-tests them (a layer transformed inside the
-// export gives the bounds of its region). What the scrolling tree reads,
-// whatever is drawn: a transparent element takes the pointer as on the page,
-// a hidden back face turned away does not.
-void SkiaCompositingLayer::collectExportInput(Region& input) const
+// X2b: the event regions of what this paint root (a segment of it) paints, in
+// its pixels, as the scrolling tree hit-tests them (a layer transformed in it
+// gives the bounds of its region), inside the clips between them. What the
+// scrolling tree reads, whatever is drawn: a transparent element takes the
+// pointer as on the page, a hidden back face turned away does not. A hole's
+// is its own.
+void SkiaCompositingLayer::collectExportInput(Region& input, std::optional<unsigned> segment, const std::optional<FloatRect>& clip, bool isRoot) const
 {
-    if (hidesSubtree())
+    if (hidesSubtree() || !inExportSegment(segment) || (!isRoot && m_exportSplits3D))
         return;
-    if (m_visible) {
-        const auto matrix = onPlane(paintTransform());
-        for (const auto& rect : m_exportInput)
-            input.unite(enclosingIntRect(matrix.mapRect(FloatRect(rect))));
+    auto matrix = onPlane(paintTransform());
+    if (m_visible && !m_exportHoleID && (!segment || m_exportSegment == *segment)) {
+        for (const auto& rect : m_exportInput) {
+            auto mapped = matrix.mapRect(FloatRect(rect));
+            if (clip)
+                mapped.intersect(*clip);
+            input.unite(enclosingIntRect(mapped));
+        }
+    }
+    if (isRoot && m_preserves3D)
+        return;
+    auto childClip = clip;
+    if (!m_preserves3D && (m_masksToBounds || m_contentsRectClipsDescendants)) {
+        auto rect = m_contentsRectClipsDescendants ? m_contentsClippingRect.rect() : m_rect;
+        if (!m_contentsRectClipsDescendants)
+            rect.moveBy(m_boundsOrigin);
+        rect = matrix.mapRect(rect);
+        childClip = clip ? intersection(*clip, rect) : rect;
     }
     for (const auto& child : m_children)
-        child->collectExportInput(input);
+        child->collectExportInput(input, segment, childClip, false);
 }
 
 bool SkiaCompositingLayer::exportChildrenChanged() const
@@ -2613,8 +2881,8 @@ bool SkiaCompositingLayer::exportChildrenChanged() const
 
 // The damage walk paint() runs for the page, run on the export alone, in its
 // pixels, with a tracker of its own (the page's walk skips the export).
-// Collected with the export's bounds moved to the origin; the tracker's rects
-// are in those coordinates, so a change of its bounds repaints it whole.
+// The tracker's rects are in those pixels, wherever its bounds are, so a
+// change of its bounds (a layer moved out of them) damages no other layer.
 std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds, std::optional<unsigned> segment)
 {
 #if ENABLE(DAMAGE_TRACKING)
@@ -2630,27 +2898,24 @@ std::optional<Damage> SkiaCompositingLayer::exportedDamage(const IntRect& bounds
         tracker = makeUnique<LayerRectTracker>();
     tracker->advanceToNextFrame();
 
-    Damage damage(bounds.size(), Damage::Mode::Rectangles);
+    Damage damage(bounds, Damage::Mode::Rectangles);
     PaintContext context;
     context.exportRoot = this;
     context.skipExported = true;
     context.exportSegment = segment;
-    context.accumulatedReplicaTransform = TransformationMatrix().translate(-bounds.x(), -bounds.y());
     context.collectState.emplace(damage, *tracker);
-    SkNoDrawCanvas canvas(bounds.width(), bounds.height());
+    SkNoDrawCanvas canvas { SkIRect(bounds) };
     SetForScope paintingAsExportRoot(m_paintingAsExportRoot, true);
-    recursivePaint(canvas, context);
+    if (m_preserves3D)
+        paintSelf(canvas, context);
+    else
+        recursivePaint(canvas, context);
     tracker->damageStaleLayerRectsAndAdvanceEntries(damage);
     resolveBackdropDamage(context.collectState->backdropRectsInFrame, damage);
 
-    if (fresh || exportChildrenChanged())
+    if (fresh || (!m_preserves3D && exportChildrenChanged()))
         return std::nullopt;
-    Damage moved(IntRect(bounds.location(), bounds.size()), Damage::Mode::Rectangles);
-    for (auto rect : damage) {
-        rect.moveBy(bounds.location());
-        moved.add(rect);
-    }
-    return moved;
+    return damage;
 #else
     UNUSED_PARAM(bounds);
     UNUSED_PARAM(segment);
@@ -2667,7 +2932,10 @@ void SkiaCompositingLayer::paintExported(SkCanvas& canvas, std::optional<unsigne
     // In its own pixels (paintTransform()), and without its own opacity,
     // which the embedder applies.
     SetForScope paintingAsExportRoot(m_paintingAsExportRoot, true);
-    recursivePaint(canvas, context);
+    if (m_preserves3D)
+        paintSelf(canvas, context);
+    else
+        recursivePaint(canvas, context);
     context.imageSetBatch.flushIfNeeded(canvas);
 }
 
@@ -2730,8 +2998,12 @@ void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data,
     }
 
     if (!m_masksToBounds && data.mode != ComputeOverlapRegionMode::Mask) {
-        for (auto& child : m_children)
+        for (auto& child : m_children) {
+            // Bruma (webkit-layers step 4): not what is painted apart.
+            if (child->m_preserves3D ? child->m_exportSplits3D : child->m_paintedApart)
+                continue;
             child->computeOverlapRegions(data, accumulatedReplicaTransform);
+        }
     }
 }
 
@@ -2862,36 +3134,37 @@ void SkiaCompositingLayer::paintWithBlendMode(SkCanvas& canvas, PaintContext& co
     }
 }
 
-FloatRect SkiaCompositingLayer::transformedFlattenedBounds() const
+FloatRect SkiaCompositingLayer::transformedFlattenedBounds(PlaneSpace space) const
 {
-    auto bounds = paintTransform().mapRect(m_rect);
+    auto bounds = (space == PlaneSpace::Page ? m_transforms.combined : paintTransform()).mapRect(m_rect);
 
     if (!m_masksToBounds && !m_mask) {
         for (const auto& child : m_children)
-            bounds.unite(child->transformedFlattenedBounds());
+            bounds.unite(child->transformedFlattenedBounds(space));
     }
 
     return bounds;
 }
 
-Polygon4D SkiaCompositingLayer::geometryFor3DRenderingContext() const
+Polygon4D SkiaCompositingLayer::geometryFor3DRenderingContext(PlaneSpace space) const
 {
+    const auto& transform = space == PlaneSpace::Page ? m_transforms.combined : paintTransform();
     FloatRect bounds = m_rect;
     if (bounds.isEmpty() && isLeafOf3DRenderingContext() && !m_children.isEmpty() && !m_masksToBounds && !m_mask) {
-        if (auto inverse = paintTransform().inverse())
-            bounds = inverse->mapRect(transformedFlattenedBounds());
+        if (auto inverse = transform.inverse())
+            bounds = inverse->mapRect(transformedFlattenedBounds(space));
     }
 
-    return Polygon4D(bounds, paintTransform());
+    return Polygon4D(bounds, transform);
 }
 
-void SkiaCompositingLayer::collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>& layers)
+void SkiaCompositingLayer::collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>& layers, PlaneSpace space)
 {
     if (m_preserves3D || isLeafOf3DRenderingContext()) {
         // Add layers to 3d rendering context only if they get actually painted.
         bool hasVisualContentOrFilters = hasVisualContent() || filter() || m_backdrop.filter;
         if (isVisible() && (hasVisualContentOrFilters || (isLeafOf3DRenderingContext() && !m_children.isEmpty()))) {
-            if (auto geometry = geometryFor3DRenderingContext(); geometry.numberOfVertices() >= 3)
+            if (auto geometry = geometryFor3DRenderingContext(space); geometry.numberOfVertices() >= 3)
                 layers.append(SkiaCompositingLayer3DRenderingContext::Layer(Ref { *this }, WTF::move(geometry)));
         }
 
@@ -2901,23 +3174,23 @@ void SkiaCompositingLayer::collect3DRenderingContextLayers(Vector<SkiaCompositin
     }
 
     for (const auto& child : m_children)
-        child->collect3DRenderingContextLayers(layers);
+        child->collect3DRenderingContextLayers(layers, space);
 }
 
 void SkiaCompositingLayer::paintWith3DRenderingContext(SkCanvas& canvas, PaintContext& context)
 {
     Vector<SkiaCompositingLayer3DRenderingContext::Layer> layers;
-    collect3DRenderingContextLayers(layers);
+    collect3DRenderingContextLayers(layers, context.exportRoot ? PlaneSpace::Painted : PlaneSpace::Page);
 
     SkiaCompositingLayer3DRenderingContext::paint(WTF::move(layers), [&](SkiaCompositingLayer& layer, std::optional<SkPath> clipPath) {
         ScopedFlush autoFlush(canvas, context.imageSetBatch, clipPath ? ScopedFlush::Mode::FlushBeforeAndAfter : ScopedFlush::Mode::DoNothing);
         if (clipPath)
             canvas.clipPath(*clipPath);
 
-        if (layer.m_preserves3D)
-            layer.paintSelf(canvas, context);
-        else
+        if (!layer.m_preserves3D)
             layer.recursivePaint(canvas, context);
+        else if (!layer.m_paintedApart || !context.skipExported) // Bruma (webkit-layers step 4): else by its own walk.
+            layer.paintSelf(canvas, context);
     });
 }
 

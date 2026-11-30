@@ -139,9 +139,6 @@ public:
     // On the root: whether exported layers are kept out of the tree's walk.
     // Off, they are painted in place, as with a stock WebKit.
     void setExportsEnabled(bool enabled) { m_exportsEnabled = enabled; }
-    // The id it is exported with this paint: the page's mark, else the one
-    // the table gave it as an overlay (step 4), else 0.
-    uint64_t exportID() const { return m_exportID ? m_exportID : (m_autoExported ? m_autoExportID : 0); }
     // An entry of the layer table. Each has its own pixel space, the layer's
     // local space times the device scale; every rect of it is in that space.
     struct Exported {
@@ -152,14 +149,13 @@ public:
             Clip = 1 << 0, // a clip under a projection it does not share
             Mask = 1 << 1, // a mask image (mask-image, clip-path: url())
             Filter = 1 << 2, // an ancestor's filter
-            Hole = 1 << 3, // a hole its export's parts cannot be cut around
             Backdrop = 1 << 4, // a backdrop-filter in it, painted with only its own pixels behind
             Order = 1 << 5, // content painted above it (or depth-sorted with it) that the table puts below
             Size = 1 << 6, // parts not stored: the buffer would pass the GPU's largest texture
             Fixed = 1 << 7, // a background fixed to the page in it, painted with its pixels
             Blend = 1 << 8, // its own or an ancestor's blend mode
             Reflection = 1 << 9, // an ancestor's reflection (for a hole, its own too)
-            Group = 1 << 10, // a group effect on an export split between segments
+            Group = 1 << 10, // a group effect on an export split between entries
         };
         // A clip in an entry's pixels: the intersection of a rounded rect and
         // of paths, each with its fill type (an empty one clips it all away).
@@ -173,17 +169,27 @@ public:
         // paints after a hole (above a window): an overlay, linked to no
         // window, drawn where it is in the table.
         bool overlay { false };
-        // Contents (step 5): which of its export's entries it is. An export
-        // whose subtree holds a backdrop-filter that reads past it (a frame's
-        // glass) is split there, in paint order: each segment is an entry of
-        // its own, painted apart, the glass on the entry it starts, so the
-        // embedder draws what is behind on the screen between them.
+        // Contents: the layer painted in its own pixels (its paint root): the
+        // export, or in it a plane of a 3D rendering context (step 4), an
+        // entry of its own, at its place in the order the planes are painted
+        // in. One that preserves 3D paints its own content alone: the planes
+        // under it are entries too.
+        RefPtr<SkiaCompositingLayer> layer;
+        // Contents: which of that layer's entries it is. Its subtree is
+        // split, in paint order, at a backdrop-filter that reads past it
+        // (glass, step 5) and at a background fixed to the page, which are on
+        // the entry they start, and after a hole or a 3D rendering context
+        // whose planes are entries (step 4), so what paints above them is
+        // above them. Each segment is painted apart.
         unsigned segment { 0 };
         bool segmented { false };
-        RefPtr<SkiaCompositingLayer> layer;
+        // In the walk, for what is in a paint root: the segment it paints
+        // after.
+        unsigned after { 0 };
         // Not drawn, and takes no pointer (an opacity of 0 takes it): hidden
         // by visibility (a hole), by its back face, or by a flat one it is
-        // in. It keeps its place in the order; contents have no parts.
+        // in, or edge-on. It keeps its place in the order; contents have no
+        // parts.
         bool hidden { false };
         // From its pixels to the page's device pixels, at this paint's time.
         TransformationMatrix transform;
@@ -198,9 +204,10 @@ public:
         // stay where they are on the page when it is moved.
         std::optional<FloatRect> clip;
         Clip outerClip;
-        // Hole: what clips it from inside what is moved with it (its export's
-        // clips of their children down to it, its own clip-path and its
-        // content's clip), in its pixels. These move with it.
+        // What clips it from inside what is moved with it, in its pixels, and
+        // so moves with it: for a hole, its export's clips of their children
+        // down to it, its own clip-path and its content's clip; for a plane
+        // in an export, the export's clips down to it.
         Clip innerClip;
         OptionSet<Unrepresented> unrepresented;
         // Contents: its element's border box (empty: not a box). Hole: where
@@ -211,21 +218,16 @@ public:
         // pixels.
         FloatSize request;
         std::optional<FloatSize> natural;
-        // Hole: what of its rect shows, inside its content's clip.
-        FloatRect shown;
-        // Hole: what its export's parts are cut around: `shown` less the
-        // rows its content clip's corners round, which show what the export
-        // paints under them.
-        FloatRect cut;
         // Contents: what it paints, filter outsets included (bounds), as the
-        // parts stored: the bands around its hole (E1-H), else its bounds.
+        // parts stored: the bands around its hole (E1-H), else its bounds; of
+        // a segment that paints after a hole, what its layers cover.
         IntRect bounds;
         Vector<IntRect, 4> parts;
         // Contents: what its subtree changed since the last paint (unset:
         // unknown, so all of it).
         std::optional<Damage> damage;
-        // Contents (X2b): where its subtree takes the pointer, its layers'
-        // event regions.
+        // Where it takes the pointer (X2b, step 4): the event regions of the
+        // layers it paints; a hole's own.
         Vector<IntRect, 1> input;
         // Contents (step 5): its root's backdrop-filter, or the one that
         // starts its segment, left unpainted for the embedder to draw from
@@ -272,9 +274,9 @@ public:
     // transforms first (the next paint() computes them at the same time, so
     // it paints what was planned). `deviceScale`: the page's device scale.
     void collectExportedLayers(Vector<Exported>&, float deviceScale);
-    // Paints this layer and its subtree in its own pixels, without its own
-    // opacity, into the canvas: of a segmented export, only what `segment`
-    // holds.
+    // Paints this layer and its subtree (its own content alone if it
+    // preserves 3D) in its own pixels, without its own opacity, into the
+    // canvas: of a segmented one, only what `segment` holds.
     void paintExported(SkCanvas&, std::optional<unsigned> segment = std::nullopt);
     void setBlendMode(BlendMode);
     void setContentsRect(const FloatRect& rect) { m_contentsRect = rect; }
@@ -317,22 +319,33 @@ public:
 private:
     struct ExportAncestry;
     struct ExportWalk;
+    using ExportClipSpan = std::span<const ExportClips::ValueType>;
+    using ExportClipPathSpan = std::span<const ExportClipPaths::ValueType>;
+    enum class ExportSelfOnly : bool { No, Yes };
     void collectExported(Vector<Exported>&, const ExportAncestry&, ExportWalk&, float deviceScale);
+    void collectExported3DRenderingContext(Vector<Exported>&, const ExportAncestry&, ExportWalk&, float deviceScale);
+    void collectExportedLayer(Vector<Exported>&, const ExportAncestry&, ExportWalk&, float deviceScale, ExportSelfOnly);
+    ExportAncestry exportAncestryWithSelf(const ExportAncestry&, bool moved) const;
+    ExportAncestry exportAncestryOfChildren(const ExportAncestry& withSelf, bool moved) const;
     bool hasExportInSubtree() const;
-    void clearAutoExports();
+    bool hasExportBoundaryInSubtree(bool contained) const;
+    bool takesInputInSubtree() const;
+    void clearPaintedApart();
     bool hasBackdropReachingOut() const;
-    std::optional<Exported::FixedImage> exportedFixedImage(const TransformationMatrix& toExport, const ExportClips& innerClips, const ExportClipPaths& innerClipPaths, const TransformationMatrix& exportToPixels, bool clipped, float deviceScale) const;
+    std::optional<Exported::FixedImage> exportedFixedImage(const TransformationMatrix& toExport, ExportClipSpan innerClips, ExportClipPathSpan innerClipPaths, const TransformationMatrix& exportToPixels, bool unsaid, float deviceScale) const;
+    static bool foldGlassClips(Exported::Backdrop&, ExportClipSpan innerClips, ExportClipPathSpan innerClipPaths, const TransformationMatrix& exportToPixels);
     struct ExportSegments;
-    void assignExportSegments(ExportSegments&, bool contained, bool spans);
-    bool sharesAncestor3DRenderingContext() const;
-    IntRect exportedBounds(std::optional<unsigned> segment);
+    void assignExportSegments(ExportSegments&, std::optional<unsigned> backdropRootEntries, bool isRoot);
+    std::optional<FloatRect> exportCutAround(const ExportAncestry& withSelf) const;
+    Region exportedRegion(std::optional<unsigned> segment);
     Vector<IntRect, 4> exportedParts(const IntRect& bounds, const std::optional<FloatRect>& hole);
+    static Vector<IntRect, 4> separateRects(const Region&);
     std::optional<Damage> exportedDamage(const IntRect& bounds, std::optional<unsigned> segment);
     bool inExportSegment(std::optional<unsigned> segment) const { return !segment || (*segment >= m_exportSegment && *segment <= m_exportSegmentLast); }
     bool exportChildrenChanged() const;
-    void collectExportInput(Region&) const;
-    void enterExport(const TransformationMatrix& toPixels, float deviceScale);
-    void placeInExport(TransformationMatrix anchored);
+    void collectExportInput(Region&, std::optional<unsigned> segment, const std::optional<FloatRect>& clip, bool isRoot) const;
+    void enterExport(float deviceScale);
+    void placeInExport(TransformationMatrix anchored, bool isRoot);
     void leaveExport();
     using ScopedFlush = SkiaCompositingLayerImageSetBatch::ScopedFlush;
 
@@ -507,9 +520,13 @@ private:
     TransformationMatrix replicaTransform() const;
     TransformationMatrix combinedTransform(const PaintContext&) const;
     sk_sp<SkImage> maskImage();
-    Polygon4D geometryFor3DRenderingContext() const;
-    FloatRect transformedFlattenedBounds() const;
-    void collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>&);
+    // Bruma (webkit-layers step 4): the planes as they are painted (those of
+    // one painted whole in an export are in its pixels), or all on the page,
+    // whichever of them are exported.
+    enum class PlaneSpace : bool { Painted, Page };
+    Polygon4D geometryFor3DRenderingContext(PlaneSpace) const;
+    FloatRect transformedFlattenedBounds(PlaneSpace) const;
+    void collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>&, PlaneSpace);
     void recursiveCleanUpAfterPaint();
 
     void clipRect(SkCanvas&, const FloatRoundedRect&, const TransformationMatrix& = { });
@@ -576,6 +593,10 @@ private:
     uint64_t m_exportID { 0 };
     uint64_t m_autoExportID { 0 }; // Bruma (webkit-layers step 4): its id as an overlay, kept once given
     bool m_autoExported { false }; // exported as an overlay by this paint's table
+    bool m_paintedApart { false }; // Bruma (webkit-layers step 4): a paint root of this paint's table
+    // Bruma (webkit-layers step 4): in an export, the planes of the 3D
+    // rendering context it establishes are painted apart, and so is it.
+    bool m_exportSplits3D { false };
     uint64_t m_exportHoleID { 0 }; // Bruma (webkit-layers step 2)
     uint64_t m_exportBackdropID { 0 }; // Bruma (webkit-layers step 5)
     std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
@@ -591,9 +612,8 @@ private:
     FloatSize m_exportHoleRequest;
     std::optional<FloatSize> m_exportHoleNatural;
     bool m_paintingAsExportRoot { false }; // its own opacity is the embedder's
-    // Bruma (step 5): in its export's subtree, the segment its own content is
-    // in, and the last one its subtree reaches (paint order: a segment starts
-    // at each backdrop-filter that reads past the export).
+    // Bruma (step 5): under its paint root, the segment its own content is
+    // in, and the last one its subtree reaches (in paint order).
     unsigned m_exportSegment { 0 };
     unsigned m_exportSegmentLast { 0 };
     std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)

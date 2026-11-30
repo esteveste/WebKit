@@ -714,7 +714,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
             const uint32_t imageID = image->uniqueID();
             std::optional<Vector<IntRect>> damage;
             for (const auto& slot : m_exportSlots) {
-                if (slot.layer == layer.layer.get() && slot.exportID == layer.layer->exportID() && slot.segment == layer.segment && slot.partIndex == s_exportImagePart) {
+                if (slot.layer == layer.layer.get() && slot.exportID == layer.id && slot.segment == layer.segment && slot.partIndex == s_exportImagePart) {
                     if (slot.imageID == imageID)
                         damage = Vector<IntRect> { };
                     break;
@@ -733,8 +733,29 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
                 parts.append(turned ? IntRect(part.x(), part.y() + at, part.width(), piece) : IntRect(part.x() + at, part.y(), piece, part.height()));
             }
         }
-        unsigned index = 0;
-        for (const auto& part : parts) {
+        // A part that is where it was keeps its index, and so its slot,
+        // whatever the others do (one of the layers over a hole moving past
+        // another); the rest take the ones left, in order.
+        Vector<std::optional<unsigned>, 4> indices(parts.size());
+        for (size_t p = 0; p < parts.size(); ++p) {
+            for (const auto& slot : m_exportSlots) {
+                if (slot.layer == layer.layer.get() && slot.exportID == layer.id && slot.segment == layer.segment && slot.partIndex != s_exportImagePart && slot.rect == parts[p]) {
+                    indices[p] = slot.partIndex;
+                    break;
+                }
+            }
+        }
+        unsigned nextIndex = 0;
+        for (auto& index : indices) {
+            if (index)
+                continue;
+            while (indices.contains(std::optional { nextIndex }))
+                ++nextIndex;
+            index = nextIndex;
+        }
+        for (size_t p = 0; p < parts.size(); ++p) {
+            const auto& part = parts[p];
+            const unsigned index = *indices[p];
             bool turned = part.height() > part.width();
             std::optional<Vector<IntRect>> damage;
             if (layer.damage) {
@@ -745,16 +766,17 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
                 }
                 damage = WTF::move(rects);
             }
-            toPlace.append({ i, index++, part, turned, turned ? part.size().transposedSize() : part.size(), WTF::move(damage) });
+            toPlace.append({ i, index, part, turned, turned ? part.size().transposedSize() : part.size(), WTF::move(damage) });
         }
     }
 
     // The slot each part had, if it still fits there.
     auto previous = [&](const ExportPartToPlace& part) -> const ExportSlot* {
         auto* layer = m_exportPlan[part.exportIndex].layer.get();
+        const auto exportID = m_exportPlan[part.exportIndex].entry.id;
         const auto segment = m_exportPlan[part.exportIndex].segment.value_or(0);
         for (const auto& slot : m_exportSlots) {
-            if (slot.layer == layer && slot.exportID == layer->exportID() && slot.segment == segment && slot.partIndex == part.partIndex && slot.turned == part.turned
+            if (slot.layer == layer && slot.exportID == exportID && slot.segment == segment && slot.partIndex == part.partIndex && slot.turned == part.turned
                 && slot.capacity.width() >= part.stored.width() && slot.capacity.height() == part.stored.height())
                 return &slot;
         }
@@ -805,10 +827,11 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     };
     auto version = [&](const ExportPartToPlace& part, const IntRect& slot) -> Contents {
         auto* layer = m_exportPlan[part.exportIndex].layer.get();
+        const auto exportID = m_exportPlan[part.exportIndex].entry.id;
         const auto segment = m_exportPlan[part.exportIndex].segment.value_or(0);
         const ExportSlot* before = nullptr;
         for (const auto& kept : m_exportSlots) {
-            if (kept.layer == layer && kept.exportID == layer->exportID() && kept.segment == segment && kept.partIndex == part.partIndex
+            if (kept.layer == layer && kept.exportID == exportID && kept.segment == segment && kept.partIndex == part.partIndex
                 && kept.slot == slot && kept.rect == part.rect && kept.turned == part.turned) {
                 before = &kept;
                 break;
@@ -845,7 +868,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         IntRect slot(capacity.location(), part->stored);
         auto contents = version(*part, slot);
         planned.parts.append({ slot, part->rect, part->turned, contents.version, contents.updates, WTF::move(contents.changed), part->isImage });
-        slots.append({ planned.layer.get(), planned.layer->exportID(), planned.segment.value_or(0), part->partIndex, part->turned, capacity, slot, part->rect, contents.version, WTF::move(contents.updates), part->imageID });
+        slots.append({ planned.layer.get(), planned.entry.id, planned.segment.value_or(0), part->partIndex, part->turned, capacity, slot, part->rect, contents.version, WTF::move(contents.updates), part->imageID });
         needed = std::max(needed, capacity.maxY() - size.height());
     }
     m_exportSlots = WTF::move(slots);

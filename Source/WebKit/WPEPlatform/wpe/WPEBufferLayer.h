@@ -54,7 +54,6 @@ G_BEGIN_DECLS
  * @WPE_BUFFER_LAYER_UNREPRESENTED_MASK: a mask image (mask-image, or a
  *   clip-path that is a url())
  * @WPE_BUFFER_LAYER_UNREPRESENTED_FILTER: a filter of an ancestor (or, for a hole, its own)
- * @WPE_BUFFER_LAYER_UNREPRESENTED_HOLE: a hole the layer's parts could not be cut around
  * @WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP: a backdrop-filter in it that
  *   reads what is behind it, which neither its pixels nor @backdrop_filters
  *   say (a filter with no #WPEBufferLayerFilter, a drop-shadow(); glass in
@@ -62,8 +61,10 @@ G_BEGIN_DECLS
  *   its own; glass under a backdrop root above its layer, whose content it
  *   reads rather than what is behind on the screen)
  * @WPE_BUFFER_LAYER_UNREPRESENTED_ORDER: content the page paints above the
- *   layer (or sorts with it in a 3D rendering context) that the table's order
- *   puts below it. It is on the layer that content covers
+ *   layer that the table's order puts below it: content that stays in the
+ *   page, or planes of a 3D rendering context that cross the layer's, which
+ *   the page paints between two pieces of it. It is on the layer that
+ *   content covers
  * @WPE_BUFFER_LAYER_UNREPRESENTED_SIZE: parts of the layer not stored in the
  *   buffer, which would then be taller than the GPU's largest texture
  * @WPE_BUFFER_LAYER_UNREPRESENTED_FIXED: a background fixed to the page in it
@@ -77,8 +78,8 @@ G_BEGIN_DECLS
  *   for a hole, its own)
  * @WPE_BUFFER_LAYER_UNREPRESENTED_GROUP: an effect on several layers as one
  *   picture that no #WPEBufferLayerGroup holds whole. Today only an export
- *   split at its glass or its fixed background under one (an opacity, a
- *   filter, a mask, a blend mode, a reflection, a 3D rendering context)
+ *   split between layers under one (an opacity, a filter, a mask, a blend
+ *   mode, a reflection)
  *
  * What applies to a #WPEBufferLayer that its fields cannot say.
  */
@@ -86,7 +87,6 @@ typedef enum {
     WPE_BUFFER_LAYER_UNREPRESENTED_CLIP = 1 << 0,
     WPE_BUFFER_LAYER_UNREPRESENTED_MASK = 1 << 1,
     WPE_BUFFER_LAYER_UNREPRESENTED_FILTER = 1 << 2,
-    WPE_BUFFER_LAYER_UNREPRESENTED_HOLE = 1 << 3,
     WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP = 1 << 4,
     WPE_BUFFER_LAYER_UNREPRESENTED_ORDER = 1 << 5,
     WPE_BUFFER_LAYER_UNREPRESENTED_SIZE = 1 << 6,
@@ -248,7 +248,8 @@ typedef struct {
  *   of 0 does not say (it takes the pointer, as on the web): a hole that is
  *   visibility: hidden, or either kind with its back face turned away and
  *   hidden (backface-visibility), its own or that of a flat element it is
- *   in. It keeps its place in the order; hidden contents have no @parts
+ *   in, or turned edge-on (@transform then has no inverse). It keeps its
+ *   place in the order; hidden contents have no @parts
  * @group: the innermost #WPEBufferLayerGroup it is in, 1 for the first; 0:
  *   none. Always 0 for now
  * @transform: from the layer's pixels (its local space times the device
@@ -270,16 +271,16 @@ typedef struct {
  * @inner_clip: what clips it from inside what is moved with it, in the
  *   layer's pixels: it moves with the layer. For a hole, its contents' clips
  *   of their children down to it, its own clip-path and its content's clip.
- *   Empty for contents for now (their pixels have them)
+ *   For contents, those down to a plane of an export (the rest are in their
+ *   pixels)
  * @unrepresented: a #WPEBufferLayerUnrepresented set
  * @rect: x, y, width, height in the layer's pixels: for contents, its
  *   element's border box (empty: none); for a hole, where the content goes
  * @parts: (array length=n_parts): for contents, its pixels in the buffer
  * @n_parts: the number of @parts
  * @input: (array length=n_input): where it takes the pointer, in the layer's
- *   pixels; none: it takes no pointer. For now only for contents, an export
- *   in several layers having all of it on the first. A hole has none, which
- *   says nothing yet
+ *   pixels, inside its clips; none: it takes no pointer. Contents have that
+ *   of what they paint, a hole its element's own
  * @n_input: the number of @input rects
  * @move_input: (array length=n_move_input): the part of @input that listens
  *   for pointermove. Not filled yet
@@ -318,8 +319,12 @@ typedef struct {
  * the page paints from one such backdrop-filter to the next, the later ones
  * starting with it (@backdrop), so the embedder draws each from what is
  * behind it at that point. It is split the same way at a background fixed to
- * the page in it (@has_image). The holes in it come after the layer painted
- * before them.
+ * the page in it (@has_image), and after a hole, so what it paints above the
+ * hole is a layer above it. The holes in it come after the layer painted
+ * before them. Each plane of a 3D rendering context in an export that holds
+ * one of these, or that the export establishes, is layers of its own, each
+ * with its own @transform, in the order the planes are painted in. Those have
+ * no @rect: it is the export's own layers'.
  */
 typedef struct {
     guint64 id;
