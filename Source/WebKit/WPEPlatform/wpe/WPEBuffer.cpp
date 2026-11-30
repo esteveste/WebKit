@@ -66,6 +66,7 @@ struct WPEBufferLayerTable {
     Vector<Vector<WPEBufferLayerFilter>> filters;
     Vector<Vector<WPEBufferLayerBackdrop>> backdrops;
     Vector<CString> names;
+    guint64 stamp { 0 };
 
     template<typename T> static void copy(const T*& array, size_t count, Vector<Vector<T>>& copies)
     {
@@ -477,6 +478,7 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
  * @n_layers: the number of @layers
  * @groups: (array length=n_groups) (nullable): the groups they are in
  * @n_groups: the number of @groups
+ * @stamp: the page's stamp on the frame (wpe_buffer_get_layers_stamp()), or 0
  *
  * Set the layers of the frame @buffer holds: what the page painted apart
  * into it, and where it left room for the embedder's content, with the
@@ -485,13 +487,14 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
  * them replaces the previous ones, so a buffer never carries an older
  * frame's.
  */
-void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount, const WPEBufferLayerGroup* groups, guint groupsCount)
+void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount, const WPEBufferLayerGroup* groups, guint groupsCount, guint64 stamp)
 {
     g_return_if_fail(WPE_IS_BUFFER(buffer));
     g_return_if_fail(layers || !layersCount);
     g_return_if_fail(groups || !groupsCount);
 
     WPEBufferLayerTable table;
+    table.stamp = stamp;
     if (layersCount)
         table.layers = Vector<WPEBufferLayer>(unsafeMakeSpan(layers, layersCount));
     for (auto& layer : table.layers) {
@@ -546,6 +549,26 @@ const WPEBufferLayer* wpe_buffer_get_layers(WPEBuffer* buffer, guint* layersCoun
         *groupsCount = table.groups.size();
     *layersCount = table.layers.size();
     return table.layers.isEmpty() ? nullptr : table.layers.span().data();
+}
+
+/**
+ * wpe_buffer_get_layers_stamp:
+ * @buffer: a #WPEBuffer
+ *
+ * Get the page's stamp on the frame @buffer holds: the number on its root
+ * element (data-wpe-stamp="N"). The frame, its layers included, holds all
+ * that the page had done when it set that number. A page that counts up can
+ * tell the embedder, by any other channel, which frame a message belongs
+ * with. A new number always makes a frame. A document that has not set one
+ * has none yet.
+ *
+ * Returns: the stamp, or 0 for none
+ */
+guint64 wpe_buffer_get_layers_stamp(WPEBuffer* buffer)
+{
+    g_return_val_if_fail(WPE_IS_BUFFER(buffer), 0);
+
+    return buffer->priv->layers.stamp;
 }
 
 /**

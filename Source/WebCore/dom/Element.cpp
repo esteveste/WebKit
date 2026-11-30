@@ -2464,6 +2464,12 @@ void Element::attributeChanged(const QualifiedName& name, const AtomString& oldV
         // its layer's configuration, which reads the marks, is updated.
         if (!name.hasPrefix() && (name.localName() == "data-wpe-export"_s || name.localName() == "data-wpe-export-hole"_s || name.localName() == "data-wpe-backdrop"_s))
             invalidateStyleAndLayerComposition();
+        // Bruma (sdk-mirror.md §4 step 3): the page's stamp goes with the
+        // next rendering update, whatever else it changes.
+        else if (!name.hasPrefix() && name.localName() == "data-wpe-stamp"_s && document->documentElement() == this) {
+            if (RefPtr page = document->page())
+                page->scheduleRenderingUpdate(RenderingUpdateStep::LayerFlush);
+        }
         break;
     }
     }

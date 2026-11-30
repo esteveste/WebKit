@@ -160,6 +160,7 @@ private:
     // exported layers (data-wpe-export) apart, in an area below the page in
     // its own buffer, as tall as they need (none: the buffer is the page's).
     bool m_exportLayers { false };
+    uint64_t m_exportStamp { 0 }; // the page's, in the state committed last
     int m_exportHeight { 0 };
     // Bruma (webkit-layers E1, #64): how a part's contents got to their
     // version: painted whole at `base`, then each later version and what it

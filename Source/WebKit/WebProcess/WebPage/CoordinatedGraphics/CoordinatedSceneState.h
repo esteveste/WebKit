@@ -68,6 +68,11 @@ public:
     void didPaintTile();
     unsigned pendingTiles() const { return m_pendingTiles.load(); }
 
+    // Bruma (sdk-mirror.md §4 step 3): the page's stamp in the last rendering
+    // update flushed. Whether it changed.
+    bool setStamp(uint64_t stamp) { return m_stamp.exchange(stamp) != stamp; }
+    uint64_t stamp() const { return m_stamp.load(); }
+
 private:
     CoordinatedSceneState();
 
@@ -83,6 +88,7 @@ private:
     std::atomic<bool> m_didChangeLayers { false };
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_committedLayers;
     std::atomic<unsigned> m_pendingTiles { 0 };
+    std::atomic<uint64_t> m_stamp { 0 };
     Lock m_stateLock;
 };
 

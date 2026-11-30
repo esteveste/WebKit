@@ -33,6 +33,7 @@ namespace WebKit {
 struct ExportedLayerTable {
     Vector<ExportedLayer> layers; // in paint order
     Vector<ExportedLayerGroup> groups; // each after the one it is in
+    uint64_t stamp { 0 }; // the page's (data-wpe-stamp), 0: none
 };
 
 } // namespace WebKit

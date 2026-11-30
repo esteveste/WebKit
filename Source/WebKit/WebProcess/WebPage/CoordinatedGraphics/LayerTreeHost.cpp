@@ -39,6 +39,7 @@
 #include <WebCore/AsyncScrollingCoordinator.h>
 #include <WebCore/Chrome.h>
 #include <WebCore/Damage.h>
+#include <WebCore/ElementInlines.h>
 #include <WebCore/GraphicsLayerCoordinated.h>
 #include <WebCore/LocalFrame.h>
 #include <WebCore/LocalFrameView.h>
@@ -166,6 +167,24 @@ bool LayerTreeHost::canUpdateRendering() const
     return !m_isWaitingForRenderer;
 }
 
+// Bruma (sdk-mirror.md §4 step 3): the number the page put on its root element
+// (data-wpe-stamp="N"), which tells the embedder that a frame holds all the
+// page had done when it set it. 0: none, or no exports.
+static uint64_t exportStamp(const WebPage& page)
+{
+    static const bool enabled = [] {
+        const char* value = getenv("WEBKIT_EXPORT_LAYERS");
+        return value && *value && *value != '0';
+    }();
+    if (!enabled)
+        return 0;
+    static MainThreadNeverDestroyed<const AtomString> stampAttribute("data-wpe-stamp"_s);
+    RefPtr frameView = page.localMainFrameView();
+    RefPtr document = frameView ? frameView->frame().document() : nullptr;
+    RefPtr root = document ? document->documentElement() : nullptr;
+    return root ? parseInteger<uint64_t>(root->getAttribute(stampAttribute.get())).value_or(0) : 0;
+}
+
 void LayerTreeHost::updateRendering()
 {
     invalidateRenderingUpdateRunLoopObserver();
@@ -213,6 +232,9 @@ void LayerTreeHost::updateRendering()
         drawingArea->dispatchPendingCallbacksAfterEnsuringDrawing();
 
     bool didChangeSceneState = m_sceneState->flush();
+    // Bruma (sdk-mirror.md §4 step 3): a new stamp is composited even where
+    // nothing else changed.
+    didChangeSceneState |= m_sceneState->setStamp(exportStamp(page));
     if (m_compositionRequired || m_pendingResize || m_forceFrameSync || didChangeSceneState)
         requestCompositionForRenderingUpdate();
 

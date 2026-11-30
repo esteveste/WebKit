@@ -425,7 +425,7 @@ static void setLayers(WPEBuffer* buffer, ExportedLayerTable&& table)
         setBackdrop(group.backdrop, entry.backdrop);
         return entry;
     });
-    wpe_buffer_set_layers(buffer, layers.span().data(), layers.size(), groups.span().data(), groups.size());
+    wpe_buffer_set_layers(buffer, layers.span().data(), layers.size(), groups.span().data(), groups.size(), table.stamp);
 }
 
 void AcceleratedBackingStore::renderPendingBuffer()

@@ -523,6 +523,8 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
 
     if (hasExportTable)
         paintExportedLayers(*canvas, size, pageDamage);
+    else if (m_exportLayers)
+        m_surface->setExportedLayers({ { }, { }, m_exportStamp });
 
     if (m_fpsCounter.drawsFPS)
         drawFPSCounter(*canvas);
@@ -972,6 +974,7 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
         });
     }
     m_exportPlan.clear();
+    table.stamp = m_exportStamp;
     m_surface->setExportedLayers(WTF::move(table));
 
 #if ENABLE(DAMAGE_TRACKING)
@@ -1067,6 +1070,9 @@ void ThreadedCompositor::renderLayerTree()
     // Bruma (webkit-layers E1): with exports, the layer state is committed
     // first, so the exports can be planned and the buffer sized for them.
     if (m_exportLayers) {
+        // Its stamp first: the state taken after it holds all it stands for.
+        if (reasons.contains(CompositionReason::RenderingUpdate))
+            m_exportStamp = m_sceneState->stamp();
         WTFBeginSignpost(this, FlushCompositingState);
         flushCompositingState(reasons);
         WTFEndSignpost(this, FlushCompositingState);

@@ -110,4 +110,5 @@ header: "ExportedLayer.h"
 struct WebKit::ExportedLayerTable {
     Vector<WebKit::ExportedLayer> layers;
     Vector<WebKit::ExportedLayerGroup> groups;
+    uint64_t stamp;
 }
