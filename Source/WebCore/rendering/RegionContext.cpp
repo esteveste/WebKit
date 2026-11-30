@@ -29,6 +29,13 @@
 #include "Path.h"
 #include <wtf/TZoneMallocInlines.h>
 
+#if USE(SKIA)
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkPath.h>
+#include <skia/core/SkRegion.h>
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RegionContext);
@@ -53,18 +60,55 @@ void RegionContext::popTransform()
 void RegionContext::pushClip(const IntRect& clipRect)
 {
     auto transformedClip = m_transformStack.isEmpty() ? clipRect : m_transformStack.last().mapRect(clipRect);
-
-    if (m_clipStack.isEmpty())
-        m_clipStack.append(transformedClip);
-    else
-        m_clipStack.append(intersection(m_clipStack.last(), transformedClip));
+    pushClip({ transformedClip, std::nullopt });
 }
 
-void RegionContext::pushClip(const Path& path)
+#if USE(SKIA)
+// The pixels whose centers the path contains, in bounds.
+static Region regionForPath(const Path& path, WindRule windRule, const IntRect& bounds)
 {
+    auto skiaPath = *path.platformPath();
+    skiaPath.setFillType(windRule == WindRule::EvenOdd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
+    SkRegion skiaRegion;
+    skiaRegion.setPath(skiaPath, SkRegion(SkIRect(bounds)));
+
+    Region region;
+    for (SkRegion::Iterator iterator(skiaRegion); !iterator.done(); iterator.next())
+        region.unite(IntRect(iterator.rect()));
+    return region;
+}
+#endif
+
+void RegionContext::pushClip(const Path& path, WindRule windRule)
+{
+#if USE(SKIA)
+    auto transformedPath = path;
+    if (!m_transformStack.isEmpty())
+        transformedPath.transform(m_transformStack.last());
+
+    auto bounds = enclosingIntRect(transformedPath.boundingRect());
+    if (!m_clipStack.isEmpty())
+        bounds.intersect(m_clipStack.last().bounds);
+    pushClip({ bounds, regionForPath(transformedPath, windRule, bounds) });
+#else
+    UNUSED_PARAM(windRule);
     // FIXME: Approximate paths better.
     auto pathBounds = enclosingIntRect(path.boundingRect());
     pushClip(pathBounds);
+#endif
+}
+
+void RegionContext::pushClip(Clip&& clip)
+{
+    if (!m_clipStack.isEmpty()) {
+        auto& last = m_clipStack.last();
+        clip.bounds.intersect(last.bounds);
+        if (!clip.shape)
+            clip.shape = last.shape;
+        else if (last.shape)
+            clip.shape->intersect(*last.shape);
+    }
+    m_clipStack.append(WTF::move(clip));
 }
 
 void RegionContext::popClip()

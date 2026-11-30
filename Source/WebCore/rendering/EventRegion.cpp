@@ -60,7 +60,7 @@ void EventRegionContext::unite(const FloatRoundedRect& roundedRect, const Render
 
         auto transformedAndClippedInput = m_transformStack.isEmpty() ? input : transform(m_transformStack.last(), input);
         if (!m_clipStack.isEmpty())
-            transformedAndClippedInput.intersect(m_clipStack.last());
+            transformedAndClippedInput.intersect(m_clipStack.last().bounds);
 
         return transformedAndClippedInput;
     };
@@ -68,6 +68,8 @@ void EventRegionContext::unite(const FloatRoundedRect& roundedRect, const Render
     auto region = transformAndClipIfNeeded(approximateAsRegion(roundedRect), [](auto affineTransform, auto region) {
         return affineTransform.mapRegion(region);
     });
+    if (!m_clipStack.isEmpty() && m_clipStack.last().shape)
+        region.intersect(*m_clipStack.last().shape);
     m_eventRegion.unite(region, renderer, style, overrideUserModifyIsEditable);
 
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)

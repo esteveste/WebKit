@@ -27,6 +27,8 @@
 
 #include <WebCore/AffineTransform.h>
 #include <WebCore/IntRect.h>
+#include <WebCore/Region.h>
+#include <WebCore/WindRule.h>
 #include <wtf/CheckedPtr.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
@@ -45,15 +47,22 @@ public:
     void NODELETE popTransform();
 
     void pushClip(const IntRect&);
-    void pushClip(const Path&);
-    void NODELETE popClip();
+    void pushClip(const Path&, WindRule = WindRule::NonZero);
+    void popClip();
 
     virtual bool isEventRegionContext() const { return false; }
     virtual bool isAccessibilityRegionContext() const { return false; }
 
 protected:
     Vector<AffineTransform> m_transformStack;
-    Vector<IntRect> m_clipStack;
+    struct Clip {
+        IntRect bounds;
+        // What the clip paths leave inside the bounds, if there are any.
+        std::optional<Region> shape;
+    };
+    void pushClip(Clip&&);
+
+    Vector<Clip> m_clipStack;
 
 }; // class RegionContext
 
@@ -81,11 +90,11 @@ public:
         m_pushedClip = true;
     }
 
-    void pushClip(const Path& path)
+    void pushClip(const Path& path, WindRule windRule)
     {
         ASSERT(!m_pushedClip);
         if (m_context)
-            m_context->pushClip(path);
+            m_context->pushClip(path, windRule);
         m_pushedClip = true;
     }
 

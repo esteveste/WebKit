@@ -3554,7 +3554,7 @@ void RenderLayer::setupClipPath(GraphicsContext& context, GraphicsContextStateSa
         auto [path, windRule] = computeClipPath(paintingOffsetFromRoot, clippedContentBounds);
 
         if (isCollectingEventRegion) {
-            regionContextStateSaver.pushClip(path);
+            regionContextStateSaver.pushClip(path, windRule);
             return;
         }
 

@@ -80,7 +80,7 @@ private:
         if (hasTransform)
             mappedRect = m_transformStack.last().mapRect(mappedRect);
         if (hasClip)
-            mappedRect.intersect(m_clipStack.last());
+            mappedRect.intersect(m_clipStack.last().bounds);
 
         return mappedRect;
     }
