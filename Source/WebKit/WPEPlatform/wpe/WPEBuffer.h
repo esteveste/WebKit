@@ -86,11 +86,16 @@ WPE_API void        wpe_buffer_set_release_fence    (WPEBuffer     *buffer,
                                                      int            fd);
 WPE_API int         wpe_buffer_get_release_fence    (WPEBuffer     *buffer);
 WPE_API int         wpe_buffer_take_release_fence   (WPEBuffer     *buffer);
-WPE_API void        wpe_buffer_set_layers           (WPEBuffer            *buffer,
-                                                     const WPEBufferLayer *layers,
-                                                     guint                 n_layers);
-WPE_API const WPEBufferLayer *wpe_buffer_get_layers (WPEBuffer     *buffer,
-                                                     guint         *n_layers);
+WPE_API void        wpe_buffer_set_layers           (WPEBuffer                  *buffer,
+                                                     const WPEBufferLayer       *layers,
+                                                     guint                       n_layers,
+                                                     const WPEBufferLayerGroup  *groups,
+                                                     guint                       n_groups);
+WPE_API const WPEBufferLayer *wpe_buffer_get_layers (WPEBuffer                  *buffer,
+                                                     guint                      *n_layers,
+                                                     const WPEBufferLayerGroup **groups,
+                                                     guint                      *n_groups);
+WPE_API guint       wpe_buffer_get_layers_version   (void);
 
 G_END_DECLS
 

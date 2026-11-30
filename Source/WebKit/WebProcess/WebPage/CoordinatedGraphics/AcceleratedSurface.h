@@ -27,7 +27,7 @@
 
 #if USE(COORDINATED_GRAPHICS)
 
-#include "ExportedLayer.h"
+#include "ExportedLayerTable.h"
 #include "MessageReceiver.h"
 #include "RendererBufferIdentifier.h"
 #include <WebCore/Color.h>
@@ -136,7 +136,7 @@ public:
 
     // Bruma (webkit-layers step 2): this frame's layer table (what was
     // painted apart below the page, and the holes), in paint order.
-    using ExportedLayers = Vector<ExportedLayer>;
+    using ExportedLayers = ExportedLayerTable;
     void setExportedLayers(ExportedLayers&& exported) { m_exportedLayers = WTF::move(exported); }
     // The target this frame renders into (0: none), so a caller can tell
     // what each one already holds.

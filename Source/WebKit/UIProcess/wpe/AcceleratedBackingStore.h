@@ -26,7 +26,7 @@
 #pragma once
 
 #if ENABLE(WPE_PLATFORM)
-#include "ExportedLayer.h"
+#include "ExportedLayerTable.h"
 #include "FenceMonitor.h"
 #include "MessageReceiver.h"
 #include "RendererBufferDescription.h"
@@ -92,7 +92,7 @@ private:
 #endif
     void didChangeBufferConfiguration(uint32_t bufferCount);
     void didDestroyBuffer(RendererBufferIdentifier);
-    void frame(RendererBufferIdentifier, Rects&&, WTF::UnixFileDescriptor&&, Vector<ExportedLayer>&&);
+    void frame(RendererBufferIdentifier, Rects&&, WTF::UnixFileDescriptor&&, ExportedLayerTable&&);
     void frameDone();
     void renderPendingBuffer();
     void bufferRendered();
@@ -107,7 +107,7 @@ private:
     uint64_t m_surfaceID { 0 };
     // Bruma (webkit-layers step 2): the pending frame's layer table, set on
     // its WPEBuffer (wpe_buffer_set_layers()) when it is rendered.
-    Vector<ExportedLayer> m_pendingLayers;
+    ExportedLayerTable m_pendingLayers;
     WeakPtr<WebProcessProxy> m_legacyMainFrameProcess;
     GRefPtr<WPEBuffer> m_pendingBuffer;
     GRefPtr<WPEBuffer> m_committedBuffer;

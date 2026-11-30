@@ -1968,10 +1968,10 @@ static std::optional<FloatRoundedRect> intersectRounded(const FloatRoundedRect& 
 
 // Clips resolved for an entry (`toPixels` set): a plain clip that stays a rect
 // on screen goes to `pageClip` when there is one; one that is a rect in its
-// pixels (rounded or not) to its one rounded clip; any other, and every clip
-// path, to its clip paths, in its pixels. Only a clip under a projection it
+// pixels (rounded or not) to the one rect of `out`; any other, and every clip
+// path, to its paths. Only a clip under a projection it
 // does not share is unrepresented.
-static void resolveExportedClips(SkiaCompositingLayer::Exported& entry, const SkiaCompositingLayer::ExportClips& clips, const SkiaCompositingLayer::ExportClipPaths& clipPaths, std::optional<FloatRect>* pageClip, std::optional<FloatRoundedRect>& roundedClip, Vector<SkPath>& paths)
+static void resolveExportedClips(SkiaCompositingLayer::Exported& entry, const SkiaCompositingLayer::ExportClips& clips, const SkiaCompositingLayer::ExportClipPaths& clipPaths, std::optional<FloatRect>* pageClip, SkiaCompositingLayer::Exported::Clip& out)
 {
     using Unrepresented = SkiaCompositingLayer::Exported::Unrepresented;
     auto addPath = [&](const SkPath& path, const TransformationMatrix& toEntry) {
@@ -1979,7 +1979,7 @@ static void resolveExportedClips(SkiaCompositingLayer::Exported& entry, const Sk
             entry.unrepresented.add(Unrepresented::Clip);
             return;
         }
-        paths.append(path.makeTransform(SkM44(toEntry).asM33()));
+        out.paths.append(path.makeTransform(SkM44(toEntry).asM33()));
     };
     for (const auto& [path, clipMatrix] : clipPaths) {
         auto toEntry = entry.toPixels;
@@ -2001,14 +2001,14 @@ static void resolveExportedClips(SkiaCompositingLayer::Exported& entry, const Sk
             continue;
         }
         auto mapped = mapAxisAligned(toEntry, rect);
-        if (!roundedClip) {
-            roundedClip = mapped;
+        if (!out.rect) {
+            out.rect = mapped;
             continue;
         }
-        if (auto both = intersectRounded(*roundedClip, mapped))
-            roundedClip = *both;
+        if (auto both = intersectRounded(*out.rect, mapped))
+            out.rect = *both;
         else
-            paths.append(SkPath::RRect(SkRRect(mapped)));
+            out.paths.append(SkPath::RRect(SkRRect(mapped)));
     }
 }
 
@@ -2021,14 +2021,14 @@ static void resolveExportedProperties(SkiaCompositingLayer::Exported& entry, con
     entry.transform = onPlane(combined);
     entry.transform.scale(1 / deviceScale);
     entry.toPixels = entry.transform.inverse().value_or(TransformationMatrix().scale(0));
-    resolveExportedClips(entry, clips, clipPaths, &entry.clip, entry.roundedClip, entry.clipPaths);
+    resolveExportedClips(entry, clips, clipPaths, &entry.clip, entry.outerClip);
 }
 
 // #95: a glass's clips from inside its export (the overflow clips between
 // them, its own clip-path), each with its matrix to the page, through
 // `exportToPixels`: one that holds its box (rounding its corners at most)
-// is folded into the box; any other is the glass's own clip (`clip`, then
-// `paths`), through which it shows: CSS filters the backdrop over the
+// is folded into the box; any other is the glass's own clip (its rect, then
+// its paths), through which it shows: CSS filters the backdrop over the
 // border box, then clips it with the rest of the element. False: a clip
 // under a projection the export does not share.
 static bool foldGlassClips(SkiaCompositingLayer::Exported::Backdrop& glass, const SkiaCompositingLayer::ExportClips& innerClips, const SkiaCompositingLayer::ExportClipPaths& innerClipPaths, const TransformationMatrix& exportToPixels)
@@ -2042,7 +2042,7 @@ static bool foldGlassClips(SkiaCompositingLayer::Exported::Backdrop& glass, cons
         if (!isAxisAligned(toExport)) {
             if (!isAffine(toExport))
                 return false;
-            glass.clipPaths.append(SkPath::RRect(SkRRect(rect)).makeTransform(SkM44(toExport).asM33()));
+            glass.clip.paths.append(SkPath::RRect(SkRRect(rect)).makeTransform(SkM44(toExport).asM33()));
             continue;
         }
         auto mapped = mapAxisAligned(toExport, rect);
@@ -2050,21 +2050,21 @@ static bool foldGlassClips(SkiaCompositingLayer::Exported::Backdrop& glass, cons
             glass.rect = *both;
             continue;
         }
-        if (!glass.clip) {
-            glass.clip = mapped;
+        if (!glass.clip.rect) {
+            glass.clip.rect = mapped;
             continue;
         }
-        if (auto folded = intersectRounded(*glass.clip, mapped))
-            glass.clip = *folded;
+        if (auto folded = intersectRounded(*glass.clip.rect, mapped))
+            glass.clip.rect = *folded;
         else
-            glass.clipPaths.append(SkPath::RRect(SkRRect(mapped)));
+            glass.clip.paths.append(SkPath::RRect(SkRRect(mapped)));
     }
     for (const auto& [path, clipMatrix] : innerClipPaths) {
         auto toExport = exportToPixels;
         toExport.multiply(onPlane(clipMatrix));
         if (!isAffine(toExport))
             return false;
-        glass.clipPaths.append(path.makeTransform(SkM44(toExport).asM33()));
+        glass.clip.paths.append(path.makeTransform(SkM44(toExport).asM33()));
     }
     return true;
 }
@@ -2237,7 +2237,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         auto inner = own.innerClips;
         if (!m_exportHoleClip.rect().isEmpty())
             inner.append({ m_exportHoleClip, m_transforms.combined });
-        resolveExportedClips(hole, inner, own.innerClipPaths, nullptr, hole.innerRoundedClip, hole.innerClipPaths);
+        resolveExportedClips(hole, inner, own.innerClipPaths, nullptr, hole.innerClip);
         hole.rect = FloatRect(m_exportHoleContents.x() * deviceScale, m_exportHoleContents.y() * deviceScale, m_exportHoleContents.width() * deviceScale, m_exportHoleContents.height() * deviceScale);
         // What of the content shows: its rect inside its clip (a replaced
         // element's content larger than its box is clipped to it), which
@@ -2414,8 +2414,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         next.toPixels = entry.toPixels;
         next.opacity = entry.opacity;
         next.clip = entry.clip;
-        next.roundedClip = entry.roundedClip;
-        next.clipPaths = entry.clipPaths;
+        next.outerClip = entry.outerClip;
         next.unrepresented = entry.unrepresented;
         next.rect = entry.rect;
         auto* start = segments.glass[s - 1];

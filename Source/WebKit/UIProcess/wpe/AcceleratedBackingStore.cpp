@@ -196,7 +196,7 @@ void AcceleratedBackingStore::didDestroyBuffer(RendererBufferIdentifier id)
     notifyBufferConfigurationIfNeeded();
 }
 
-void AcceleratedBackingStore::frame(RendererBufferIdentifier bufferID, Rects&& damageRects, WTF::UnixFileDescriptor&& renderingFenceFD, Vector<ExportedLayer>&& layers)
+void AcceleratedBackingStore::frame(RendererBufferIdentifier bufferID, Rects&& damageRects, WTF::UnixFileDescriptor&& renderingFenceFD, ExportedLayerTable&& layers)
 {
     m_pendingLayers = WTF::move(layers);
 
@@ -283,6 +283,151 @@ Expected<Ref<ViewSnapshot>, String> AcceleratedBackingStore::takeSnapshot(std::o
     return saveBufferSnapshot(m_committedBuffer ? m_committedBuffer : m_pendingBuffer, WTF::move(clipRect));
 }
 
+// Bruma (webkit-layers step 2): a frame's layer table as WPE's structs. What
+// they point to is an array of its own each, so none moves as others are added,
+// and lives until wpe_buffer_set_layers() has copied it all.
+static void setLayers(WPEBuffer* buffer, ExportedLayerTable&& table)
+{
+    Vector<Vector<WPEBufferLayerPart>> allParts;
+    Vector<Vector<WPERectangle>> allRects;
+    Vector<Vector<WPEBufferLayerPath>> allPaths;
+    Vector<Vector<guint8>> allVerbs;
+    Vector<Vector<float>> allPoints;
+    Vector<Vector<WPEBufferLayerFilter>> allFilters;
+    Vector<Vector<WPEBufferLayerBackdrop>> allBackdrops;
+    auto keep = [](auto& all, auto&& array, auto& out, guint& count) {
+        count = array.size();
+        if (array.isEmpty())
+            return;
+        all.append(WTF::move(array));
+        out = all.last().span().data();
+    };
+
+    auto setRect = [](const WebCore::FloatRect& rect, std::span<float, 4> out) {
+        out[0] = rect.x();
+        out[1] = rect.y();
+        out[2] = rect.width();
+        out[3] = rect.height();
+    };
+    auto setRounded = [&](const WebCore::FloatRoundedRect& rounded, std::span<float, 4> rect, std::span<float, 8> out) {
+        setRect(rounded.rect(), rect);
+        const auto& radii = rounded.radii();
+        const std::array<float, 8> corners { radii.topLeft().width(), radii.topLeft().height(), radii.topRight().width(), radii.topRight().height(), radii.bottomRight().width(), radii.bottomRight().height(), radii.bottomLeft().width(), radii.bottomLeft().height() };
+        std::ranges::copy(corners, out.begin());
+    };
+    auto setMatrix = [](const WebCore::TransformationMatrix& m, std::span<double, 16> out) {
+        const std::array<double, 16> matrix { m.m11(), m.m12(), m.m13(), m.m14(), m.m21(), m.m22(), m.m23(), m.m24(), m.m31(), m.m32(), m.m33(), m.m34(), m.m41(), m.m42(), m.m43(), m.m44() };
+        std::ranges::copy(matrix, out.begin());
+    };
+    auto partOf = [](const ExportedLayerPart& part) {
+        return WPEBufferLayerPart { { part.slot.x(), part.slot.y(), part.slot.width(), part.slot.height() }, { part.rect.x(), part.rect.y(), part.rect.width(), part.rect.height() }, part.turns };
+    };
+    auto setRects = [&](const Vector<WebCore::IntRect>& rects, const WPERectangle*& out, guint& count) {
+        keep(allRects, rects.map([](const auto& rect) -> WPERectangle {
+            return { rect.x(), rect.y(), rect.width(), rect.height() };
+        }), out, count);
+    };
+    auto setClip = [&](const ExportedLayerClip& clip, WPEBufferLayerClip& out) {
+        if (clip.rect) {
+            out.has_rect = TRUE;
+            setRounded(*clip.rect, out.rect, out.radii);
+        }
+        keep(allPaths, clip.paths.map([&](const auto& path) {
+            static_assert(static_cast<guint8>(ExportedLayerPathVerb::Close) == WPE_BUFFER_LAYER_PATH_CLOSE);
+            WPEBufferLayerPath entry { };
+            keep(allVerbs, path.verbs.map([](auto verb) {
+                return static_cast<guint8>(verb);
+            }), entry.verbs, entry.n_verbs);
+            Vector<float> points;
+            for (const auto& point : path.points)
+                points.appendList({ point.x(), point.y() });
+            guint floats;
+            keep(allPoints, WTF::move(points), entry.points, floats);
+            entry.n_points = floats / 2;
+            entry.even_odd = path.evenOdd;
+            return entry;
+        }), out.paths, out.n_paths);
+    };
+    auto setFilters = [&](const Vector<ExportedLayerFilter>& filters, const WPEBufferLayerFilter*& out, guint& count) {
+        keep(allFilters, filters.map([](const auto& filter) {
+            static_assert(static_cast<unsigned>(ExportedLayerFilterKind::Matrix) == WPE_BUFFER_LAYER_FILTER_MATRIX);
+            static_assert(static_cast<unsigned>(ExportedLayerFilterKind::DropShadow) == WPE_BUFFER_LAYER_FILTER_DROP_SHADOW);
+            WPEBufferLayerFilter entry { static_cast<WPEBufferLayerFilterKind>(filter.kind), { } };
+            std::ranges::copy(filter.values, entry.values);
+            return entry;
+        }), out, count);
+    };
+    auto setBackdrop = [&](const std::optional<ExportedLayerBackdrop>& backdrop, const WPEBufferLayerBackdrop*& out) {
+        if (!backdrop)
+            return;
+        WPEBufferLayerBackdrop entry { };
+        entry.id = backdrop->id;
+        setRounded(backdrop->rect, entry.rect, entry.radii);
+        setFilters(backdrop->filters, entry.filters, entry.n_filters);
+        setClip(backdrop->clip, entry.clip);
+        entry.opacity = backdrop->opacity;
+        guint count;
+        keep(allBackdrops, Vector<WPEBufferLayerBackdrop> { entry }, out, count);
+    };
+    auto setPageClip = [&](const std::optional<WebCore::FloatRect>& clip, gboolean& hasClip, std::span<float, 4> out) {
+        if (!clip)
+            return;
+        hasClip = TRUE;
+        setRect(*clip, out);
+    };
+
+    auto layers = table.layers.map([&](const auto& layer) {
+        WPEBufferLayer entry { };
+        entry.id = layer.id;
+        entry.name = layer.name.data();
+        entry.is_hole = layer.isHole;
+        entry.is_overlay = layer.isOverlay;
+        entry.is_hidden = layer.isHidden;
+        entry.group = layer.group;
+        setMatrix(layer.transform, entry.transform);
+        entry.place[0] = layer.place.x();
+        entry.place[1] = layer.place.y();
+        entry.opacity = layer.opacity;
+        setPageClip(layer.clip, entry.has_clip, entry.clip);
+        setClip(layer.outerClip, entry.outer_clip);
+        setClip(layer.innerClip, entry.inner_clip);
+        entry.unrepresented = layer.unrepresented;
+        setRect(layer.rect, entry.rect);
+        keep(allParts, layer.parts.map(partOf), entry.parts, entry.n_parts);
+        setRects(layer.input, entry.input, entry.n_input);
+        setRects(layer.moveInput, entry.move_input, entry.n_move_input);
+        entry.request[0] = layer.request.width();
+        entry.request[1] = layer.request.height();
+        if (layer.natural) {
+            entry.has_natural = TRUE;
+            entry.natural[0] = layer.natural->width();
+            entry.natural[1] = layer.natural->height();
+        }
+        setBackdrop(layer.backdrop, entry.backdrop);
+        if (layer.image) {
+            entry.has_image = TRUE;
+            entry.image_part = partOf(layer.image->part);
+            setRect(layer.image->paint, entry.image_rect);
+            setRect(layer.image->tile, entry.image_tile);
+            setClip(layer.image->clip, entry.image_clip);
+        }
+        return entry;
+    });
+    auto groups = table.groups.map([&](const auto& group) {
+        WPEBufferLayerGroup entry { };
+        entry.parent = group.parent;
+        setMatrix(group.transform, entry.transform);
+        setFilters(group.filters, entry.filters, entry.n_filters);
+        setPageClip(group.clip, entry.has_clip, entry.clip);
+        setClip(group.outerClip, entry.outer_clip);
+        setClip(group.innerClip, entry.inner_clip);
+        entry.opacity = group.opacity;
+        setBackdrop(group.backdrop, entry.backdrop);
+        return entry;
+    });
+    wpe_buffer_set_layers(buffer, layers.span().data(), layers.size(), groups.span().data(), groups.size());
+}
+
 void AcceleratedBackingStore::renderPendingBuffer()
 {
     if (!wpe_view_get_toplevel(m_wpeView.get()))
@@ -297,161 +442,7 @@ void AcceleratedBackingStore::renderPendingBuffer()
 
     // Bruma (webkit-layers step 2): the frame's layer table, set every frame,
     // so a buffer never carries an older frame's.
-    {
-        Vector<WPEBufferLayer> layers;
-        Vector<WPEBufferLayerPart> parts;
-        Vector<WPERectangle> input;
-        Vector<WPEBufferLayerPath> paths;
-        Vector<guint8> verbs;
-        Vector<float> points;
-        Vector<WPEBufferLayerFilter> filters;
-        // An entry's clip paths, then its inner ones, its glass's and its
-        // fixed background's, one after the other.
-        auto allPaths = [](const ExportedLayer& layer) {
-            Vector<const ExportedLayerPath*> all;
-            for (const auto& path : layer.clipPaths)
-                all.append(&path);
-            for (const auto& path : layer.innerClipPaths)
-                all.append(&path);
-            if (layer.backdrop) {
-                for (const auto& path : layer.backdrop->clipPaths)
-                    all.append(&path);
-            }
-            if (layer.image) {
-                for (const auto& path : layer.image->clipPaths)
-                    all.append(&path);
-            }
-            return all;
-        };
-        for (const auto& layer : m_pendingLayers) {
-            for (const auto& part : layer.parts)
-                parts.append({ { part.slot.x(), part.slot.y(), part.slot.width(), part.slot.height() }, { part.rect.x(), part.rect.y(), part.rect.width(), part.rect.height() }, part.turns });
-            for (const auto& rect : layer.input)
-                input.append({ rect.x(), rect.y(), rect.width(), rect.height() });
-            if (layer.backdrop) {
-                for (const auto& filter : layer.backdrop->filters) {
-                    WPEBufferLayerFilter entry { filter.kind == ExportedLayerFilterKind::Blur ? WPE_BUFFER_LAYER_FILTER_BLUR : WPE_BUFFER_LAYER_FILTER_MATRIX, { } };
-                    std::ranges::copy(filter.values, entry.values);
-                    filters.append(entry);
-                }
-            }
-            for (const auto* path : allPaths(layer)) {
-                for (auto verb : path->verbs) {
-                    static_assert(static_cast<guint8>(ExportedLayerPathVerb::Close) == WPE_BUFFER_LAYER_PATH_CLOSE);
-                    verbs.append(static_cast<guint8>(verb));
-                }
-                for (const auto& point : path->points)
-                    points.appendList({ point.x(), point.y() });
-            }
-        }
-        size_t verbIndex = 0;
-        size_t pointIndex = 0;
-        for (const auto& layer : m_pendingLayers) {
-            for (const auto* path : allPaths(layer)) {
-                WPEBufferLayerPath entry { };
-                entry.n_verbs = path->verbs.size();
-                entry.verbs = entry.n_verbs ? verbs.span().subspan(verbIndex).data() : nullptr;
-                entry.n_points = path->points.size();
-                entry.points = entry.n_points ? points.span().subspan(pointIndex).data() : nullptr;
-                entry.even_odd = path->evenOdd;
-                verbIndex += entry.n_verbs;
-                pointIndex += 2 * entry.n_points;
-                paths.append(entry);
-            }
-        }
-        size_t partIndex = 0;
-        size_t inputIndex = 0;
-        size_t pathIndex = 0;
-        size_t filterIndex = 0;
-        for (const auto& layer : m_pendingLayers) {
-            WPEBufferLayer entry { };
-            entry.id = layer.id;
-            entry.is_hole = layer.isHole;
-            entry.is_overlay = layer.isOverlay;
-            const auto& m = layer.transform;
-            const double matrix[16] = { m.m11(), m.m12(), m.m13(), m.m14(), m.m21(), m.m22(), m.m23(), m.m24(), m.m31(), m.m32(), m.m33(), m.m34(), m.m41(), m.m42(), m.m43(), m.m44() };
-            std::ranges::copy(matrix, entry.transform);
-            entry.opacity = layer.opacity;
-            if (layer.clip) {
-                entry.has_clip = TRUE;
-                const float clip[4] = { layer.clip->x(), layer.clip->y(), layer.clip->width(), layer.clip->height() };
-                std::ranges::copy(clip, entry.clip);
-            }
-            auto rounded = [](const WebCore::FloatRoundedRect& clip, float* rectOut, float* radiiOut) {
-                const auto& r = clip.rect();
-                const auto& radii = clip.radii();
-                const float rect[4] = { r.x(), r.y(), r.width(), r.height() };
-                const float corners[8] = { radii.topLeft().width(), radii.topLeft().height(), radii.topRight().width(), radii.topRight().height(), radii.bottomRight().width(), radii.bottomRight().height(), radii.bottomLeft().width(), radii.bottomLeft().height() };
-                std::ranges::copy(rect, rectOut);
-                std::ranges::copy(corners, radiiOut);
-            };
-            if (layer.roundedClip) {
-                entry.has_rounded_clip = TRUE;
-                rounded(*layer.roundedClip, entry.rounded_clip, entry.rounded_clip_radii);
-            }
-            if (layer.innerRoundedClip) {
-                entry.has_inner_rounded_clip = TRUE;
-                rounded(*layer.innerRoundedClip, entry.inner_rounded_clip, entry.inner_rounded_clip_radii);
-            }
-            entry.unrepresented = layer.unrepresented;
-            const float rect[4] = { layer.rect.x(), layer.rect.y(), layer.rect.width(), layer.rect.height() };
-            std::ranges::copy(rect, entry.rect);
-            entry.request[0] = layer.request.width();
-            entry.request[1] = layer.request.height();
-            if (layer.natural) {
-                entry.has_natural = TRUE;
-                entry.natural[0] = layer.natural->width();
-                entry.natural[1] = layer.natural->height();
-            }
-            entry.n_parts = layer.parts.size();
-            entry.parts = entry.n_parts ? parts.span().subspan(partIndex).data() : nullptr;
-            entry.n_input = layer.input.size();
-            entry.input = entry.n_input ? input.span().subspan(inputIndex).data() : nullptr;
-            entry.n_clip_paths = layer.clipPaths.size();
-            entry.clip_paths = entry.n_clip_paths ? paths.span().subspan(pathIndex).data() : nullptr;
-            pathIndex += entry.n_clip_paths;
-            entry.n_inner_clip_paths = layer.innerClipPaths.size();
-            entry.inner_clip_paths = entry.n_inner_clip_paths ? paths.span().subspan(pathIndex).data() : nullptr;
-            pathIndex += entry.n_inner_clip_paths;
-            if (layer.backdrop) {
-                entry.has_backdrop = TRUE;
-                entry.backdrop_id = layer.backdrop->id;
-                rounded(layer.backdrop->rect, entry.backdrop_rect, entry.backdrop_radii);
-                entry.n_backdrop_filters = layer.backdrop->filters.size();
-                entry.backdrop_filters = entry.n_backdrop_filters ? filters.span().subspan(filterIndex).data() : nullptr;
-                filterIndex += entry.n_backdrop_filters;
-                if (layer.backdrop->clip) {
-                    entry.backdrop_clip.has_rect = TRUE;
-                    rounded(*layer.backdrop->clip, entry.backdrop_clip.rect, entry.backdrop_clip.radii);
-                }
-                entry.backdrop_clip.n_paths = layer.backdrop->clipPaths.size();
-                entry.backdrop_clip.paths = entry.backdrop_clip.n_paths ? paths.span().subspan(pathIndex).data() : nullptr;
-                pathIndex += entry.backdrop_clip.n_paths;
-                entry.backdrop_opacity = layer.backdrop->opacity;
-            }
-            if (layer.image) {
-                const auto& image = *layer.image;
-                entry.has_image = TRUE;
-                entry.image_part.slot = { image.part.slot.x(), image.part.slot.y(), image.part.slot.width(), image.part.slot.height() };
-                entry.image_part.rect = { image.part.rect.x(), image.part.rect.y(), image.part.rect.width(), image.part.rect.height() };
-                entry.image_part.turns = image.part.turns;
-                const float paint[4] = { image.paint.x(), image.paint.y(), image.paint.width(), image.paint.height() };
-                std::ranges::copy(paint, entry.image_rect);
-                const float tile[4] = { image.tile.x(), image.tile.y(), image.tile.width(), image.tile.height() };
-                std::ranges::copy(tile, entry.image_tile);
-                entry.image_clip.has_rect = TRUE;
-                rounded(image.clip, entry.image_clip.rect, entry.image_clip.radii);
-                entry.image_clip.n_paths = image.clipPaths.size();
-                entry.image_clip.paths = entry.image_clip.n_paths ? paths.span().subspan(pathIndex).data() : nullptr;
-                pathIndex += entry.image_clip.n_paths;
-            }
-            partIndex += entry.n_parts;
-            inputIndex += entry.n_input;
-            layers.append(entry);
-        }
-        wpe_buffer_set_layers(m_pendingBuffer.get(), layers.span().data(), layers.size());
-        m_pendingLayers.clear();
-    }
+    setLayers(m_pendingBuffer.get(), std::exchange(m_pendingLayers, { }));
 
     GUniqueOutPtr<GError> error;
     if (!wpe_view_render_buffer(m_wpeView.get(), m_pendingBuffer.get(), rects, m_pendingDamageRects.size(), &error.outPtr())) {

@@ -37,6 +37,17 @@
 G_BEGIN_DECLS
 
 /**
+ * WPE_BUFFER_LAYERS_VERSION:
+ *
+ * The version of the layout of #WPEBufferLayer, #WPEBufferLayerGroup and what
+ * they point to, which grows with every change of it. An embedder compares
+ * the one it was built with to the library's
+ * (wpe_buffer_get_layers_version()) before it reads any layers: with another
+ * one, it would misread them.
+ */
+#define WPE_BUFFER_LAYERS_VERSION 2
+
+/**
  * WPEBufferLayerUnrepresented:
  * @WPE_BUFFER_LAYER_UNREPRESENTED_CLIP: a clip under a projection the layer
  *   does not share (not a path in its pixels)
@@ -49,11 +60,10 @@ G_BEGIN_DECLS
  *   say (a filter with no #WPEBufferLayerFilter, a drop-shadow(); glass in
  *   an export that its map turns or stretches, or that has a mask image of
  *   its own; glass under a backdrop root above its layer, whose content it
- *   reads rather than what is behind on the screen; an export split at its
- *   glass under a group effect)
+ *   reads rather than what is behind on the screen)
  * @WPE_BUFFER_LAYER_UNREPRESENTED_ORDER: content the page paints above the
  *   layer (or sorts with it in a 3D rendering context) that the table's order
- *   puts below it
+ *   puts below it. It is on the layer that content covers
  * @WPE_BUFFER_LAYER_UNREPRESENTED_SIZE: parts of the layer not stored in the
  *   buffer, which would then be taller than the GPU's largest texture
  * @WPE_BUFFER_LAYER_UNREPRESENTED_FIXED: a background fixed to the page in it
@@ -61,6 +71,14 @@ G_BEGIN_DECLS
  *   painted it, so moving the layer on its own moves it along (one that is
  *   not one bitmap image on a box that paints nothing else; one whose image
  *   is wider than the buffer)
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_BLEND: its own or an ancestor's
+ *   mix-blend-mode
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_REFLECTION: an ancestor's reflection (or,
+ *   for a hole, its own)
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_GROUP: an effect on several layers as one
+ *   picture that no #WPEBufferLayerGroup holds whole. Today only an export
+ *   split at its glass or its fixed background under one (an opacity, a
+ *   filter, a mask, a blend mode, a reflection, a 3D rendering context)
  *
  * What applies to a #WPEBufferLayer that its fields cannot say.
  */
@@ -72,7 +90,10 @@ typedef enum {
     WPE_BUFFER_LAYER_UNREPRESENTED_BACKDROP = 1 << 4,
     WPE_BUFFER_LAYER_UNREPRESENTED_ORDER = 1 << 5,
     WPE_BUFFER_LAYER_UNREPRESENTED_SIZE = 1 << 6,
-    WPE_BUFFER_LAYER_UNREPRESENTED_FIXED = 1 << 7
+    WPE_BUFFER_LAYER_UNREPRESENTED_FIXED = 1 << 7,
+    WPE_BUFFER_LAYER_UNREPRESENTED_BLEND = 1 << 8,
+    WPE_BUFFER_LAYER_UNREPRESENTED_REFLECTION = 1 << 9,
+    WPE_BUFFER_LAYER_UNREPRESENTED_GROUP = 1 << 10
 } WPEBufferLayerUnrepresented;
 
 /**
@@ -130,18 +151,25 @@ typedef struct {
 /**
  * WPEBufferLayerFilterKind:
  * @WPE_BUFFER_LAYER_FILTER_BLUR: a Gaussian blur, its standard deviation in
- *   values[0], in the layer's pixels; the edge of what it blurs is repeated
- *   past it
+ *   values[0], in the pixels of the layer or group. In a backdrop, the edge
+ *   of what it blurs is repeated past it; in a group's filters, it is
+ *   transparent there
  * @WPE_BUFFER_LAYER_FILTER_MATRIX: a colour matrix, 5 columns by 4 rows,
  *   row-major in values: the rows give red, green, blue and alpha from the
  *   red, green, blue and alpha of unpremultiplied colour and an offset (in 0
  *   to 1), clamped to 0 to 1 after it
+ * @WPE_BUFFER_LAYER_FILTER_DROP_SHADOW: what it is given over its shadow:
+ *   the shadow's x and y offsets and its blur's standard deviation in
+ *   values[0] to values[2], in the pixels of the layer or group, and its
+ *   red, green, blue and alpha, not premultiplied, in values[3] to values[6].
+ *   No chain has one yet
  *
  * The kind of a #WPEBufferLayerFilter.
  */
 typedef enum {
     WPE_BUFFER_LAYER_FILTER_BLUR,
-    WPE_BUFFER_LAYER_FILTER_MATRIX
+    WPE_BUFFER_LAYER_FILTER_MATRIX,
+    WPE_BUFFER_LAYER_FILTER_DROP_SHADOW
 } WPEBufferLayerFilterKind;
 
 /**
@@ -165,8 +193,8 @@ typedef struct {
  * @paths: (array length=n_paths): paths, in the layer's pixels
  * @n_paths: the number of @paths
  *
- * A clip of something a #WPEBufferLayer carries, in the layer's pixels, which
- * moves with the layer: the intersection of its rounded rect and its paths.
+ * A clip, in the pixels of the layer or group that has it: the intersection
+ * of its rounded rect and its paths (with neither, it clips nothing).
  */
 typedef struct {
     gboolean has_rect;
@@ -177,8 +205,37 @@ typedef struct {
 } WPEBufferLayerClip;
 
 /**
+ * WPEBufferLayerBackdrop:
+ * @id: the name the page gave it (data-wpe-backdrop="N"), for a look of the
+ *   embedder's own; 0: none
+ * @rect: its border box, x, y, width, height in the pixels of the layer or
+ *   group that has it
+ * @radii: its corners' radii, as a #WPEBufferLayerClip's
+ * @filters: (array length=n_filters): its filter chain
+ * @n_filters: the number of @filters
+ * @clip: what clips it beyond @rect (clips between its element and the layer
+ *   that cut its box, its own clip-path), moving with the layer: it is drawn
+ *   through it, its blur's edge still @rect's
+ * @opacity: its element's own opacity, applied with the layer's
+ *
+ * A backdrop-filter for the embedder to draw: what is behind on the screen,
+ * through @filters, inside @rect, under what has it (whose pixels do not hold
+ * it), with its transform, opacity and clips.
+ */
+typedef struct {
+    guint64 id;
+    float rect[4];
+    float radii[8];
+    const WPEBufferLayerFilter *filters;
+    guint n_filters;
+    WPEBufferLayerClip clip;
+    float opacity;
+} WPEBufferLayerBackdrop;
+
+/**
  * WPEBufferLayer:
  * @id: the id the page gave the layer
+ * @name: (nullable): a name of its element, to debug with. Not filled yet
  * @is_hole: whether it is a place for content the embedder draws (an element
  *   marked data-wpe-export-hole) rather than contents the page painted apart
  *   (data-wpe-export)
@@ -187,32 +244,46 @@ typedef struct {
  *   composited layer outside every export, drawn where it is in the order of
  *   the layers and linked to nothing; its @id is the table's, kept while it
  *   stays one
+ * @is_hidden: whether it is not drawn and takes no pointer, which an @opacity
+ *   of 0 does not say (it takes the pointer, as on the web): a hole that is
+ *   visibility: hidden, or either kind with its back face turned away and
+ *   hidden (backface-visibility), its own or that of a flat element it is
+ *   in. It keeps its place in the order; hidden contents have no @parts
+ * @group: the innermost #WPEBufferLayerGroup it is in, 1 for the first; 0:
+ *   none. Always 0 for now
  * @transform: from the layer's pixels (its local space times the device
  *   scale) to the buffer's, in the order of CSS matrix3d(): a point (x, y)
  *   maps to ((x·m[0] + y·m[4] + m[12]) / w, (x·m[1] + y·m[5] + m[13]) / w),
  *   w = x·m[3] + y·m[7] + m[15]
- * @opacity: its opacity and its ancestors', multiplied (not in its pixels)
+ * @place: x, y in the buffer's pixels: the corner of the box of what the
+ *   embedder may move on its own, with that element's transform reduced to
+ *   how far it moves its transform-origin. Not filled yet
+ * @opacity: its opacity and its ancestors', multiplied, up to but not
+ *   including its group's (not in its pixels)
  * @has_clip: whether @clip clips it
- * @clip: a clip, x, y, width, height in the buffer's pixels. This clip,
- *   @rounded_clip and @clip_paths are what clips it from outside what the
- *   embedder may move on its own (contents and the holes in it; a hole in no
- *   contents): moving it, the embedder leaves them where they are on the page
- * @has_rounded_clip: whether @rounded_clip clips it
- * @rounded_clip: a clip, x, y, width, height in the layer's pixels
- * @rounded_clip_radii: its corners' radii, width and height each: top left,
- *   top right, bottom right, bottom left
+ * @clip: a clip, x, y, width, height in the buffer's pixels. It and
+ *   @outer_clip are what clips it from outside what the embedder may move on
+ *   its own (contents and the holes in it; a hole in no contents), up to its
+ *   group: moving it, the embedder leaves them where they are on the page
+ * @outer_clip: the rest of those clips, in the layer's pixels (a clip-path,
+ *   a rounded clip, a clip turned on the page)
+ * @inner_clip: what clips it from inside what is moved with it, in the
+ *   layer's pixels: it moves with the layer. For a hole, its contents' clips
+ *   of their children down to it, its own clip-path and its content's clip.
+ *   Empty for contents for now (their pixels have them)
  * @unrepresented: a #WPEBufferLayerUnrepresented set
  * @rect: x, y, width, height in the layer's pixels: for contents, its
  *   element's border box (empty: none); for a hole, where the content goes
- * @parts: for contents, its pixels in the buffer
+ * @parts: (array length=n_parts): for contents, its pixels in the buffer
  * @n_parts: the number of @parts
- * @input: for contents, where it takes the pointer, in the layer's pixels
- *   (of an export in several layers, on the first)
+ * @input: (array length=n_input): where it takes the pointer, in the layer's
+ *   pixels; none: it takes no pointer. For now only for contents, an export
+ *   in several layers having all of it on the first. A hole has none, which
+ *   says nothing yet
  * @n_input: the number of @input rects
- * @clip_paths: (array length=n_clip_paths): paths that clip it, in the
- *   layer's pixels: it is clipped to their intersection, as to @clip and
- *   @rounded_clip (a clip-path, or a clip its two clips cannot say)
- * @n_clip_paths: the number of @clip_paths
+ * @move_input: (array length=n_move_input): the part of @input that listens
+ *   for pointermove. Not filled yet
+ * @n_move_input: the number of @move_input rects
  * @request: for a hole, the size its layout asks of the content (its content
  *   box), width and height in the layer's pixels
  * @has_natural: for a hole, whether it is a replaced element, laid out for
@@ -220,30 +291,9 @@ typedef struct {
  * @natural: that natural size (a <canvas>'s width and height), width and
  *   height in the layer's pixels: the embedder shows content of that size
  *   with this paint
- * @has_inner_rounded_clip: for a hole, whether @inner_rounded_clip clips it
- * @inner_rounded_clip: for a hole, a clip from inside what is moved with it
- *   (its contents' clips of their children down to it, its own clip-path,
- *   its content's clip), x, y, width, height in the layer's pixels: it moves
- *   with the hole
- * @inner_rounded_clip_radii: its corners' radii, as @rounded_clip_radii
- * @inner_clip_paths: (array length=n_inner_clip_paths): for a hole, paths
- *   that clip it from inside what is moved with it, in the layer's pixels
- * @n_inner_clip_paths: the number of @inner_clip_paths
- * @has_backdrop: for contents, whether its element has a backdrop-filter
- *   for the embedder to draw (or, of an export's later layers, the element
- *   that starts it): what is behind the layer on the screen, through
- *   @backdrop_filters, inside @backdrop_rect, under the layer's pixels (which
- *   do not hold it), with the layer's transform, opacity and clips
- * @backdrop_id: the name the page gave it (data-wpe-backdrop="N"), for a
- *   look of the embedder's own; 0: none
- * @backdrop_rect: its border box, x, y, width, height in the layer's pixels
- * @backdrop_radii: its corners' radii, as @rounded_clip_radii
- * @backdrop_filters: (array length=n_backdrop_filters): its filter chain
- * @n_backdrop_filters: the number of @backdrop_filters
- * @backdrop_clip: what clips it beyond @backdrop_rect (clips between its
- *   element and the layer that cut its box, its own clip-path): it is drawn
- *   through it, its blur's edge still @backdrop_rect's
- * @backdrop_opacity: its element's own opacity, applied with @opacity
+ * @backdrop: (nullable): a backdrop-filter drawn under it: for contents, its
+ *   element's (or, of an export's later layers, that of the element that
+ *   starts it). A hole has none yet
  * @has_image: for contents, whether a background fixed to the page starts it
  *   (an element's background-attachment: fixed, on the export or in it), for
  *   the embedder to draw under the layer's pixels (after its backdrop), with
@@ -266,52 +316,81 @@ typedef struct {
  * reads what is behind the export on the screen is split there: it comes as
  * several contents layers with its @id, in paint order, each holding what
  * the page paints from one such backdrop-filter to the next, the later ones
- * starting with it (@has_backdrop), so the embedder draws each from what is
+ * starting with it (@backdrop), so the embedder draws each from what is
  * behind it at that point. It is split the same way at a background fixed to
  * the page in it (@has_image). The holes in it come after the layer painted
  * before them.
  */
 typedef struct {
     guint64 id;
+    const char *name;
     gboolean is_hole;
     gboolean is_overlay;
+    gboolean is_hidden;
+    guint group;
     double transform[16];
+    float place[2];
     float opacity;
     gboolean has_clip;
     float clip[4];
-    gboolean has_rounded_clip;
-    float rounded_clip[4];
-    float rounded_clip_radii[8];
+    WPEBufferLayerClip outer_clip;
+    WPEBufferLayerClip inner_clip;
     guint unrepresented;
     float rect[4];
     const WPEBufferLayerPart *parts;
     guint n_parts;
     const WPERectangle *input;
     guint n_input;
-    const WPEBufferLayerPath *clip_paths;
-    guint n_clip_paths;
+    const WPERectangle *move_input;
+    guint n_move_input;
     float request[2];
     gboolean has_natural;
     float natural[2];
-    gboolean has_inner_rounded_clip;
-    float inner_rounded_clip[4];
-    float inner_rounded_clip_radii[8];
-    const WPEBufferLayerPath *inner_clip_paths;
-    guint n_inner_clip_paths;
-    gboolean has_backdrop;
-    guint64 backdrop_id;
-    float backdrop_rect[4];
-    float backdrop_radii[8];
-    const WPEBufferLayerFilter *backdrop_filters;
-    guint n_backdrop_filters;
-    WPEBufferLayerClip backdrop_clip;
-    float backdrop_opacity;
+    const WPEBufferLayerBackdrop *backdrop;
     gboolean has_image;
     WPEBufferLayerPart image_part;
     float image_rect[4];
     float image_tile[4];
     WPEBufferLayerClip image_clip;
 } WPEBufferLayer;
+
+/**
+ * WPEBufferLayerGroup:
+ * @parent: the group it is in, 1 for the first; 0: none. A group comes after
+ *   the one it is in
+ * @transform: from the group's pixels to the buffer's, as a
+ *   #WPEBufferLayer's
+ * @filters: (array length=n_filters): its filter chain, in its pixels
+ * @n_filters: the number of @filters
+ * @has_clip: whether @clip clips it
+ * @clip: a clip, x, y, width, height in the buffer's pixels. It, @outer_clip
+ *   and @inner_clip clip the group's picture after its @filters, up to the
+ *   group it is in. They stay or move as a #WPEBufferLayer's do
+ * @outer_clip: the rest of the clips that stay, in the group's pixels
+ * @inner_clip: the clips that move with it, in the group's pixels (its own
+ *   clip-path too)
+ * @opacity: its opacity and its ancestors', multiplied, up to but not
+ *   including the group's it is in
+ * @backdrop: (nullable): its backdrop-filter, drawn under its picture with
+ *   its clips and opacity, and never part of it
+ *
+ * Layers (and groups) that the page shows as one picture, in the plane
+ * @transform gives: the embedder draws them together, then applies
+ * @filters, the clips and @opacity to that, in this order. A group's layers
+ * come one after the other. No frame has one yet.
+ */
+typedef struct {
+    guint parent;
+    double transform[16];
+    const WPEBufferLayerFilter *filters;
+    guint n_filters;
+    gboolean has_clip;
+    float clip[4];
+    WPEBufferLayerClip outer_clip;
+    WPEBufferLayerClip inner_clip;
+    float opacity;
+    const WPEBufferLayerBackdrop *backdrop;
+} WPEBufferLayerGroup;
 
 G_END_DECLS
 

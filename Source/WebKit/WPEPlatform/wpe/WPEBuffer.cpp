@@ -33,6 +33,7 @@
 #include <wtf/glib/GWeakPtr.h>
 #include <wtf/glib/WTFGType.h>
 #include <wtf/Vector.h>
+#include <wtf/text/CString.h>
 #include <wtf/unix/UnixFileDescriptor.h>
 
 /**
@@ -51,6 +52,53 @@
  * [method@Buffer.import_to_pixels], as well as rendering and release
  * fences for use when the display supports explicit sync.
  */
+
+// A frame's layers and groups, with a copy of all they point to. Each array is
+// an allocation of its own, so none moves as others are added.
+struct WPEBufferLayerTable {
+    Vector<WPEBufferLayer> layers;
+    Vector<WPEBufferLayerGroup> groups;
+    Vector<Vector<WPEBufferLayerPart>> parts;
+    Vector<Vector<WPERectangle>> input;
+    Vector<Vector<WPEBufferLayerPath>> paths;
+    Vector<Vector<guint8>> verbs;
+    Vector<Vector<float>> points;
+    Vector<Vector<WPEBufferLayerFilter>> filters;
+    Vector<Vector<WPEBufferLayerBackdrop>> backdrops;
+    Vector<CString> names;
+
+    template<typename T> static void copy(const T*& array, size_t count, Vector<Vector<T>>& copies)
+    {
+        if (!count) {
+            array = nullptr;
+            return;
+        }
+        copies.append(Vector<T>(unsafeMakeSpan(array, count)));
+        array = copies.last().span().data();
+    }
+
+    void copyClip(WPEBufferLayerClip& clip)
+    {
+        copy(clip.paths, clip.n_paths, paths);
+        if (!clip.n_paths)
+            return;
+        for (auto& path : paths.last()) {
+            copy(path.verbs, path.n_verbs, verbs);
+            copy(path.points, 2 * static_cast<size_t>(path.n_points), points);
+        }
+    }
+
+    void copyBackdrop(const WPEBufferLayerBackdrop*& backdrop)
+    {
+        copy(backdrop, backdrop ? 1 : 0, backdrops);
+        if (!backdrop)
+            return;
+        auto& copied = backdrops.last().first();
+        copy(copied.filters, copied.n_filters, filters);
+        copyClip(copied.clip);
+    }
+};
+
 struct _WPEBufferPrivate {
     GWeakPtr<WPEDisplay> display;
     int width;
@@ -63,16 +111,8 @@ struct _WPEBufferPrivate {
         GDestroyNotify destroyFunction;
     } userData;
 
-    // The frame's layer table (wpe_buffer_set_layers()), with the parts,
-    // input rects and clip paths its entries point into, and the paths'
-    // verbs and points.
-    Vector<WPEBufferLayer> layers;
-    Vector<WPEBufferLayerPart> layerParts;
-    Vector<WPERectangle> layerInput;
-    Vector<WPEBufferLayerPath> layerPaths;
-    Vector<guint8> pathVerbs;
-    Vector<float> pathPoints;
-    Vector<WPEBufferLayerFilter> layerFilters;
+    // The frame's layer table (wpe_buffer_set_layers()).
+    WPEBufferLayerTable layers;
 };
 
 WEBKIT_DEFINE_ABSTRACT_TYPE(WPEBuffer, wpe_buffer, G_TYPE_OBJECT)
@@ -435,98 +475,89 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
  * @buffer: a #WPEBuffer
  * @layers: (array length=n_layers) (nullable): the layers, in paint order
  * @n_layers: the number of @layers
+ * @groups: (array length=n_groups) (nullable): the groups they are in
+ * @n_groups: the number of @groups
  *
  * Set the layers of the frame @buffer holds: what the page painted apart
  * into it, and where it left room for the embedder's content, with the
- * properties the embedder composites them with (see #WPEBufferLayer). The
- * layers are copied; setting them replaces the previous ones, so a buffer
- * never carries an older frame's.
+ * properties the embedder composites them with (see #WPEBufferLayer and
+ * #WPEBufferLayerGroup). They are copied, with all they point to; setting
+ * them replaces the previous ones, so a buffer never carries an older
+ * frame's.
  */
-void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount)
+void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount, const WPEBufferLayerGroup* groups, guint groupsCount)
 {
     g_return_if_fail(WPE_IS_BUFFER(buffer));
     g_return_if_fail(layers || !layersCount);
+    g_return_if_fail(groups || !groupsCount);
 
-    auto* priv = buffer->priv;
-    priv->layers.clear();
-    priv->layerParts.clear();
-    priv->layerInput.clear();
-    priv->layerPaths.clear();
-    priv->pathVerbs.clear();
-    priv->pathPoints.clear();
-    priv->layerFilters.clear();
-    if (!layersCount)
-        return;
-    // Everything copied first, then pointed into (the vectors no longer grow).
-    auto source = unsafeMakeSpan(layers, layersCount);
-    for (const auto& layer : source) {
-        if (layer.n_parts)
-            priv->layerParts.append(unsafeMakeSpan(layer.parts, layer.n_parts));
-        if (layer.n_input)
-            priv->layerInput.append(unsafeMakeSpan(layer.input, layer.n_input));
-        if (layer.n_backdrop_filters)
-            priv->layerFilters.append(unsafeMakeSpan(layer.backdrop_filters, layer.n_backdrop_filters));
-        // Its clip paths, its inner ones, its glass's and its fixed
-        // background's.
-        for (auto [list, count] : { std::pair { layer.clip_paths, layer.n_clip_paths }, std::pair { layer.inner_clip_paths, layer.n_inner_clip_paths }, std::pair { layer.backdrop_clip.paths, layer.backdrop_clip.n_paths }, std::pair { layer.image_clip.paths, layer.image_clip.n_paths } }) {
-            if (!count)
-                continue;
-            for (const auto& path : unsafeMakeSpan(list, count)) {
-                priv->layerPaths.append(path);
-                if (path.n_verbs)
-                    priv->pathVerbs.append(unsafeMakeSpan(path.verbs, path.n_verbs));
-                if (path.n_points)
-                    priv->pathPoints.append(unsafeMakeSpan(path.points, 2 * path.n_points));
-            }
+    WPEBufferLayerTable table;
+    if (layersCount)
+        table.layers = Vector<WPEBufferLayer>(unsafeMakeSpan(layers, layersCount));
+    for (auto& layer : table.layers) {
+        if (layer.name) {
+            table.names.append(CString(layer.name));
+            layer.name = table.names.last().data();
         }
+        table.copyClip(layer.outer_clip);
+        table.copyClip(layer.inner_clip);
+        table.copy(layer.parts, layer.n_parts, table.parts);
+        table.copy(layer.input, layer.n_input, table.input);
+        table.copy(layer.move_input, layer.n_move_input, table.input);
+        table.copyBackdrop(layer.backdrop);
+        table.copyClip(layer.image_clip);
     }
-    size_t verbs = 0;
-    size_t points = 0;
-    for (auto& path : priv->layerPaths) {
-        path.verbs = path.n_verbs ? priv->pathVerbs.span().subspan(verbs).data() : nullptr;
-        path.points = path.n_points ? priv->pathPoints.span().subspan(points).data() : nullptr;
-        verbs += path.n_verbs;
-        points += 2 * path.n_points;
+    if (groupsCount)
+        table.groups = Vector<WPEBufferLayerGroup>(unsafeMakeSpan(groups, groupsCount));
+    for (auto& group : table.groups) {
+        table.copy(group.filters, group.n_filters, table.filters);
+        table.copyClip(group.outer_clip);
+        table.copyClip(group.inner_clip);
+        table.copyBackdrop(group.backdrop);
     }
-    size_t parts = 0;
-    size_t input = 0;
-    size_t paths = 0;
-    size_t filters = 0;
-    for (const auto& layer : source) {
-        auto copy = layer;
-        copy.parts = layer.n_parts ? priv->layerParts.span().subspan(parts).data() : nullptr;
-        copy.input = layer.n_input ? priv->layerInput.span().subspan(input).data() : nullptr;
-        copy.clip_paths = layer.n_clip_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
-        paths += layer.n_clip_paths;
-        copy.inner_clip_paths = layer.n_inner_clip_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
-        paths += layer.n_inner_clip_paths;
-        copy.backdrop_clip.paths = layer.backdrop_clip.n_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
-        paths += layer.backdrop_clip.n_paths;
-        copy.image_clip.paths = layer.image_clip.n_paths ? priv->layerPaths.span().subspan(paths).data() : nullptr;
-        paths += layer.image_clip.n_paths;
-        copy.backdrop_filters = layer.n_backdrop_filters ? priv->layerFilters.span().subspan(filters).data() : nullptr;
-        filters += layer.n_backdrop_filters;
-        parts += layer.n_parts;
-        input += layer.n_input;
-        priv->layers.append(copy);
-    }
+    buffer->priv->layers = WTF::move(table);
 }
 
 /**
  * wpe_buffer_get_layers:
  * @buffer: a #WPEBuffer
  * @n_layers: (out): return location for the number of layers
+ * @groups: (out) (optional) (array length=n_groups) (transfer none) (nullable):
+ *    return location for the groups they are in, owned by @buffer and valid
+ *    as long as the layers
+ * @n_groups: (out) (optional): return location for the number of groups
  *
  * Get the layers of the frame @buffer holds, set with wpe_buffer_set_layers().
+ * The embedder must first check that it was built for the library's layout of
+ * them (wpe_buffer_get_layers_version()).
  *
  * Returns: (array length=n_layers) (transfer none) (nullable): the layers,
  *    owned by @buffer, valid until they are set again or it is destroyed
  */
-const WPEBufferLayer* wpe_buffer_get_layers(WPEBuffer* buffer, guint* layersCount)
+const WPEBufferLayer* wpe_buffer_get_layers(WPEBuffer* buffer, guint* layersCount, const WPEBufferLayerGroup** groups, guint* groupsCount)
 {
     g_return_val_if_fail(WPE_IS_BUFFER(buffer), nullptr);
     g_return_val_if_fail(layersCount, nullptr);
 
-    *layersCount = buffer->priv->layers.size();
-    return buffer->priv->layers.isEmpty() ? nullptr : buffer->priv->layers.span().data();
+    const auto& table = buffer->priv->layers;
+    if (groups)
+        *groups = table.groups.isEmpty() ? nullptr : table.groups.span().data();
+    if (groupsCount)
+        *groupsCount = table.groups.size();
+    *layersCount = table.layers.size();
+    return table.layers.isEmpty() ? nullptr : table.layers.span().data();
+}
+
+/**
+ * wpe_buffer_get_layers_version:
+ *
+ * Get the version of the layout of the layers this library gives
+ * (wpe_buffer_get_layers()). An embedder built with another
+ * %WPE_BUFFER_LAYERS_VERSION must not read them.
+ *
+ * Returns: the library's %WPE_BUFFER_LAYERS_VERSION
+ */
+guint wpe_buffer_get_layers_version(void)
+{
+    return WPE_BUFFER_LAYERS_VERSION;
 }

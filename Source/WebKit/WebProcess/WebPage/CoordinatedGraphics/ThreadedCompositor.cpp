@@ -645,6 +645,13 @@ static ExportedLayerPath exportedPath(const SkPath& path)
     }
 }
 
+static ExportedLayerClip exportedClip(const std::optional<FloatRoundedRect>& rect, const Vector<SkPath>& paths)
+{
+    return { rect, paths.map([](const auto& path) {
+        return exportedPath(path);
+    }) };
+}
+
 void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, const IntSize& size)
 {
     m_exportPlan.clear();
@@ -667,12 +674,8 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.transform = layer.transform;
         entry.opacity = layer.opacity;
         entry.clip = layer.clip;
-        entry.roundedClip = layer.roundedClip;
-        for (const auto& path : layer.clipPaths)
-            entry.clipPaths.append(exportedPath(path));
-        entry.innerRoundedClip = layer.innerRoundedClip;
-        for (const auto& path : layer.innerClipPaths)
-            entry.innerClipPaths.append(exportedPath(path));
+        entry.outerClip = exportedClip(layer.outerClip.rect, layer.outerClip.paths);
+        entry.innerClip = exportedClip(layer.innerClip.rect, layer.innerClip.paths);
         entry.unrepresented = layer.unrepresented.toRaw();
         entry.rect = layer.rect;
         entry.request = layer.request;
@@ -684,9 +687,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
             backdrop.rect = layer.backdrop->rect;
             for (const auto& step : layer.backdrop->steps)
                 backdrop.filters.append({ step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur ? ExportedLayerFilterKind::Blur : ExportedLayerFilterKind::Matrix, step.values });
-            backdrop.clip = layer.backdrop->clip;
-            for (const auto& path : layer.backdrop->clipPaths)
-                backdrop.clipPaths.append(exportedPath(path));
+            backdrop.clip = exportedClip(layer.backdrop->clip.rect, layer.backdrop->clip.paths);
             backdrop.opacity = layer.backdrop->opacity;
             entry.backdrop = WTF::move(backdrop);
         }
@@ -697,9 +698,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         if (layer.fixedImage && layer.fixedImage->stored.width() > size.width())
             entry.unrepresented |= OptionSet { SkiaCompositingLayer::Exported::Unrepresented::Fixed }.toRaw();
         else if (layer.fixedImage) {
-            entry.image = ExportedLayerImage { { }, layer.fixedImage->paint, layer.fixedImage->tile, layer.fixedImage->clip, { } };
-            for (const auto& path : layer.fixedImage->clipPaths)
-                entry.image->clipPaths.append(exportedPath(path));
+            entry.image = ExportedLayerImage { { }, layer.fixedImage->paint, layer.fixedImage->tile, exportedClip(layer.fixedImage->clip, layer.fixedImage->clipPaths) };
             image = layer.fixedImage->image;
         }
         m_exportPlan.append({ layer.layer, layer.segmented ? std::optional<unsigned>(layer.segment) : std::nullopt, WTF::move(entry), { } });
@@ -961,7 +960,7 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
                 planned.entry.unrepresented |= OptionSet { SkiaCompositingLayer::Exported::Unrepresented::Size }.toRaw();
             }
         }
-        table.append(WTF::move(planned.entry));
+        table.layers.append(WTF::move(planned.entry));
     }
     if (held)
         *held = WTF::move(nowHeld);

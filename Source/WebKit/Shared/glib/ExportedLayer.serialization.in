@@ -41,9 +41,15 @@ header: "ExportedLayer.h"
     bool evenOdd;
 }
 
+[CustomHeader] struct WebKit::ExportedLayerClip {
+    std::optional<WebCore::FloatRoundedRect> rect;
+    Vector<WebKit::ExportedLayerPath> paths;
+}
+
 [CustomHeader] enum class WebKit::ExportedLayerFilterKind : uint8_t {
     Blur,
-    Matrix
+    Matrix,
+    DropShadow
 }
 
 [CustomHeader] struct WebKit::ExportedLayerFilter {
@@ -55,8 +61,7 @@ header: "ExportedLayer.h"
     uint64_t id;
     WebCore::FloatRoundedRect rect;
     Vector<WebKit::ExportedLayerFilter> filters;
-    std::optional<WebCore::FloatRoundedRect> clip;
-    Vector<WebKit::ExportedLayerPath> clipPaths;
+    WebKit::ExportedLayerClip clip;
     float opacity;
 }
 
@@ -64,27 +69,45 @@ header: "ExportedLayer.h"
     WebKit::ExportedLayerPart part;
     WebCore::FloatRect paint;
     WebCore::FloatRect tile;
-    WebCore::FloatRoundedRect clip;
-    Vector<WebKit::ExportedLayerPath> clipPaths;
+    WebKit::ExportedLayerClip clip;
 }
 
 [CustomHeader] struct WebKit::ExportedLayer {
     uint64_t id;
+    CString name;
     bool isHole;
     bool isOverlay;
+    bool isHidden;
+    uint32_t group;
     WebCore::TransformationMatrix transform;
+    WebCore::FloatPoint place;
     float opacity;
     std::optional<WebCore::FloatRect> clip;
-    std::optional<WebCore::FloatRoundedRect> roundedClip;
-    Vector<WebKit::ExportedLayerPath> clipPaths;
-    std::optional<WebCore::FloatRoundedRect> innerRoundedClip;
-    Vector<WebKit::ExportedLayerPath> innerClipPaths;
-    uint8_t unrepresented;
+    WebKit::ExportedLayerClip outerClip;
+    WebKit::ExportedLayerClip innerClip;
+    uint32_t unrepresented;
     WebCore::FloatRect rect;
     WebCore::FloatSize request;
     std::optional<WebCore::FloatSize> natural;
     Vector<WebKit::ExportedLayerPart> parts;
     Vector<WebCore::IntRect> input;
+    Vector<WebCore::IntRect> moveInput;
     std::optional<WebKit::ExportedLayerBackdrop> backdrop;
     std::optional<WebKit::ExportedLayerImage> image;
+}
+
+[CustomHeader] struct WebKit::ExportedLayerGroup {
+    uint32_t parent;
+    WebCore::TransformationMatrix transform;
+    Vector<WebKit::ExportedLayerFilter> filters;
+    std::optional<WebCore::FloatRect> clip;
+    WebKit::ExportedLayerClip outerClip;
+    WebKit::ExportedLayerClip innerClip;
+    float opacity;
+    std::optional<WebKit::ExportedLayerBackdrop> backdrop;
+}
+
+struct WebKit::ExportedLayerTable {
+    Vector<WebKit::ExportedLayer> layers;
+    Vector<WebKit::ExportedLayerGroup> groups;
 }

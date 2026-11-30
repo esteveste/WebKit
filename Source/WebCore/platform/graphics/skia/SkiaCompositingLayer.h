@@ -148,7 +148,7 @@ public:
         enum class Kind : uint8_t { Contents, Hole };
         // What applies to it that the table cannot say (the embedder reports
         // it; a check fails on it).
-        enum class Unrepresented : uint8_t {
+        enum class Unrepresented : uint32_t {
             Clip = 1 << 0, // a clip under a projection it does not share
             Mask = 1 << 1, // a mask image (mask-image, clip-path: url())
             Filter = 1 << 2, // an ancestor's filter
@@ -157,6 +157,12 @@ public:
             Order = 1 << 5, // content painted above it (or depth-sorted with it) that the table puts below
             Size = 1 << 6, // parts not stored: the buffer would pass the GPU's largest texture
             Fixed = 1 << 7, // a background fixed to the page in it, painted with its pixels
+        };
+        // A clip in an entry's pixels: the intersection of a rounded rect and
+        // of paths, each with its fill type (an empty one clips it all away).
+        struct Clip {
+            std::optional<FloatRoundedRect> rect;
+            Vector<SkPath> paths;
         };
         Kind kind { Kind::Contents };
         uint64_t id { 0 };
@@ -180,20 +186,15 @@ public:
         // Its opacity and its ancestors', multiplied.
         float opacity { 1 };
         // What clips it from outside what the embedder may move on its own (a
-        // move grab: an export, and the holes in it, or a hole in none): a
-        // rect in the page's device pixels, and one rounded rect in its
-        // pixels. These stay where they are on the page when it is moved.
+        // (a move grab: an export, and the holes in it, or a hole in none): a
+        // rect in the page's device pixels, and the rest in its pixels. These
+        // stay where they are on the page when it is moved.
         std::optional<FloatRect> clip;
-        std::optional<FloatRoundedRect> roundedClip;
-        // And paths in its pixels, each with its fill type: it is clipped to
-        // their intersection (an empty one clips it all away).
-        Vector<SkPath> clipPaths;
+        Clip outerClip;
         // Hole: what clips it from inside what is moved with it (its export's
         // clips of their children down to it, its own clip-path and its
-        // content's clip), one rounded rect and paths in its pixels. These
-        // move with it.
-        std::optional<FloatRoundedRect> innerRoundedClip;
-        Vector<SkPath> innerClipPaths;
+        // content's clip), in its pixels. These move with it.
+        Clip innerClip;
         OptionSet<Unrepresented> unrepresented;
         // Contents: its element's border box (empty: not a box). Hole: where
         // the content goes.
@@ -230,10 +231,9 @@ public:
             Vector<SkiaCompositingLayerFilters::Step> steps;
             // What clips it from inside its export beyond its box (an
             // overflow clip between them that cuts the box, its own
-            // clip-path), in its pixels, moving with it: one rounded rect and
-            // paths. The blur's edge is still the box's.
-            std::optional<FloatRoundedRect> clip;
-            Vector<SkPath> clipPaths;
+            // clip-path), in its pixels, moving with it. The blur's edge is
+            // still the box's.
+            Clip clip;
             // Its element's own opacity (the entry's is applied too).
             float opacity { 1 };
         };
