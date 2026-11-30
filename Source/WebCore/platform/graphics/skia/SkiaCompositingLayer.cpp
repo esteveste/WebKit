@@ -2671,11 +2671,22 @@ void SkiaCompositingLayer::paintExported(SkCanvas& canvas, std::optional<unsigne
     context.imageSetBatch.flushIfNeeded(canvas);
 }
 
+bool SkiaCompositingLayer::hasVisibleContentInSubtree() const
+{
+    if (hidesSubtree())
+        return false;
+    if (isOwnContentVisible() && (hasVisualContent() || m_backdrop.filter))
+        return true;
+    return std::ranges::any_of(m_children, [](const auto& child) {
+        return child->hasVisibleContentInSubtree();
+    });
+}
+
 void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data, const TransformationMatrix& accumulatedReplicaTransform, IncludesReplica includesReplica, IncludesFilterOutsets includesFilterOutsets)
 {
     // A layer whose own content is hidden may have visible descendants.
     const bool ownContentVisible = isOwnContentVisible();
-    if (hidesSubtree() || (!ownContentVisible && m_children.isEmpty()))
+    if (!ownContentVisible && !hasVisibleContentInSubtree())
         return;
     // Bruma (webkit-layers step 5): what a segment of an export paints (a
     // layer that clips its children bounds them in every segment).

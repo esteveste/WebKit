@@ -346,6 +346,7 @@ private:
     bool hidesSubtree() const { return !m_visible && !m_preserves3D; }
     // Whether its own content can show: its descendants' may when it cannot.
     bool isOwnContentVisible() const { return m_visible && m_contentsVisible; }
+    bool hasVisibleContentInSubtree() const;
     bool isReplica() const { return !!m_replicatedLayer; }
     // Contents are painted into m_contentsRect, which the layer bounds do not have to contain.
     bool paintsContentsRect() const { return m_contentsBuffer || m_imageBackingStore || (m_contentsSolidColor.isValid() && m_contentsSolidColor.isVisible()); }
