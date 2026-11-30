@@ -334,6 +334,9 @@ private:
     void removeFromParent();
     bool isVisible() const;
     bool isLeafOf3DRenderingContext() const { return !m_preserves3D && (m_parent && m_parent->m_preserves3D); }
+    // Its hidden back face is turned away, and it is flat: what is in it is in its plane, so it is hidden
+    // too (css-transforms-2). One that preserves 3D hides its own content alone.
+    bool hidesSubtree() const { return !m_visible && !m_preserves3D; }
     bool isReplica() const { return !!m_replicatedLayer; }
     // Contents are painted into m_contentsRect, which the layer bounds do not have to contain.
     bool paintsContentsRect() const { return m_contentsBuffer || m_imageBackingStore || (m_contentsSolidColor.isValid() && m_contentsSolidColor.isVisible()); }

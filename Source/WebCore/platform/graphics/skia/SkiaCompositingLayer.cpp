@@ -1136,7 +1136,7 @@ bool SkiaCompositingLayer::isVisible() const
 {
     if (m_rect.isEmpty() && (m_masksToBounds || m_children.isEmpty()))
         return false;
-    if (!m_visible && m_children.isEmpty())
+    if (hidesSubtree() || (!m_visible && m_children.isEmpty()))
         return false;
     if (!m_contentsVisible && m_children.isEmpty())
         return false;
@@ -2631,7 +2631,7 @@ void SkiaCompositingLayer::paintExported(SkCanvas& canvas, std::optional<unsigne
 
 void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data, const TransformationMatrix& accumulatedReplicaTransform, IncludesReplica includesReplica, IncludesFilterOutsets includesFilterOutsets)
 {
-    if (!m_visible || !m_contentsVisible)
+    if (hidesSubtree() || !m_contentsVisible)
         return;
     // Bruma (webkit-layers step 5): what a segment of an export paints (a
     // layer that clips its children bounds them in every segment).
