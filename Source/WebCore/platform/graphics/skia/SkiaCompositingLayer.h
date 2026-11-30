@@ -337,14 +337,16 @@ private:
     // Its hidden back face is turned away, and it is flat: what is in it is in its plane, so it is hidden
     // too (css-transforms-2). One that preserves 3D hides its own content alone.
     bool hidesSubtree() const { return !m_visible && !m_preserves3D; }
+    // Whether its own content can show: its descendants' may when it cannot.
+    bool isOwnContentVisible() const { return m_visible && m_contentsVisible; }
     bool isReplica() const { return !!m_replicatedLayer; }
     // Contents are painted into m_contentsRect, which the layer bounds do not have to contain.
     bool paintsContentsRect() const { return m_contentsBuffer || m_imageBackingStore || (m_contentsSolidColor.isValid() && m_contentsSolidColor.isVisible()); }
     bool hasVisualContent() const { return m_backingStore || paintsContentsRect(); }
-    bool hasVisiblePaintableContent() const { return !m_rect.isEmpty() && m_visible && m_contentsVisible && hasVisualContent(); }
+    bool hasVisiblePaintableContent() const { return !m_rect.isEmpty() && isOwnContentVisible() && hasVisualContent(); }
 
     // A backdrop filter paints the layer without any content of its own, so it contributes damage too.
-    bool contributesToFrame() const { return hasVisiblePaintableContent() || (!m_rect.isEmpty() && m_visible && m_contentsVisible && !!m_backdrop.filter); }
+    bool contributesToFrame() const { return hasVisiblePaintableContent() || (!m_rect.isEmpty() && isOwnContentVisible() && !!m_backdrop.filter); }
 
     // What the layer actually paints, unlike layer rect, which the contents rect and the
     // backdrop rect may both overhang, and which a filter such as a blur may paint outside of.
