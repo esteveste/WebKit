@@ -671,6 +671,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.id = layer.id;
         entry.isHole = layer.kind == SkiaCompositingLayer::Exported::Kind::Hole;
         entry.isOverlay = layer.overlay;
+        entry.isHidden = layer.hidden;
         entry.transform = layer.transform;
         entry.opacity = layer.opacity;
         entry.clip = layer.clip;

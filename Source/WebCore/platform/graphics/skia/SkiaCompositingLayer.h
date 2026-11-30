@@ -157,6 +157,9 @@ public:
             Order = 1 << 5, // content painted above it (or depth-sorted with it) that the table puts below
             Size = 1 << 6, // parts not stored: the buffer would pass the GPU's largest texture
             Fixed = 1 << 7, // a background fixed to the page in it, painted with its pixels
+            Blend = 1 << 8, // its own or an ancestor's blend mode
+            Reflection = 1 << 9, // an ancestor's reflection (for a hole, its own too)
+            Group = 1 << 10, // a group effect on an export split between segments
         };
         // A clip in an entry's pixels: the intersection of a rounded rect and
         // of paths, each with its fill type (an empty one clips it all away).
@@ -178,6 +181,10 @@ public:
         unsigned segment { 0 };
         bool segmented { false };
         RefPtr<SkiaCompositingLayer> layer;
+        // Not drawn, and takes no pointer (an opacity of 0 takes it): hidden
+        // by visibility (a hole), by its back face, or by a flat one it is
+        // in. It keeps its place in the order; contents have no parts.
+        bool hidden { false };
         // From its pixels to the page's device pixels, at this paint's time.
         TransformationMatrix transform;
         // From the page's device pixels to its pixels, for what is outside
