@@ -350,6 +350,7 @@ private:
     bool inExportSegment(std::optional<unsigned> segment) const { return !segment || (*segment >= m_exportSegment && *segment <= m_exportSegmentLast); }
     bool exportChildrenChanged() const;
     void collectExportInput(Region&, std::optional<unsigned> segment, const std::optional<FloatRect>& clip, bool isRoot) const;
+    void collectExportInputInside(Region&, std::optional<unsigned> segment, const std::optional<FloatRect>& clip, bool isRoot) const;
     void enterExport(float deviceScale);
     void placeInExport(TransformationMatrix anchored, bool isRoot);
     void leaveExport();

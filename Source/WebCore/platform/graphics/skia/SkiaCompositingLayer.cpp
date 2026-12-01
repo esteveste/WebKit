@@ -2888,9 +2888,16 @@ Region SkiaCompositingLayer::exportedRegion(std::optional<unsigned> segment)
     return data.overlapRegion;
 }
 
+static void uniteInPath(Region& input, Region& region, const SkPath& path, const TransformationMatrix& matrix)
+{
+    region.intersect(SkiaUtilities::regionForPath(path.makeTransform(SkM44(matrix).asM33()), region.bounds()));
+    input.unite(region);
+}
+
 // X2b: the event regions of what this paint root (a segment of it) paints, in
 // its pixels, as the scrolling tree hit-tests them (a layer transformed in it
-// gives the bounds of its region), inside the clips between them. What the
+// gives the bounds of its region), inside the clips between them, with their
+// round corners and clip paths (its own too). What the
 // scrolling tree reads, whatever is drawn: a transparent element takes the
 // pointer as on the page, a hidden back face turned away does not. A hole's
 // is its own.
@@ -2898,6 +2905,16 @@ void SkiaCompositingLayer::collectExportInput(Region& input, std::optional<unsig
 {
     if (hidesSubtree() || !inExportSegment(segment) || (!isRoot && m_exportSplits3D))
         return;
+    if (const bool ownContentAlone = isRoot && paintsOwnContentAlone(); !ownContentAlone && m_mask && m_mask->m_clipPath) {
+        Region inPath;
+        collectExportInputInside(inPath, segment, clip, isRoot);
+        uniteInPath(input, inPath, *m_mask->m_clipPath, onPlane(m_mask->paintTransform()));
+    } else
+        collectExportInputInside(input, segment, clip, isRoot);
+}
+
+void SkiaCompositingLayer::collectExportInputInside(Region& input, std::optional<unsigned> segment, const std::optional<FloatRect>& clip, bool isRoot) const
+{
     auto matrix = onPlane(paintTransform());
     if (m_visible && !m_exportHoleID && (!segment || m_exportSegment == *segment)) {
         for (const auto& rect : m_exportInput) {
@@ -2917,8 +2934,15 @@ void SkiaCompositingLayer::collectExportInput(Region& input, std::optional<unsig
         rect = matrix.mapRect(rect);
         childClip = clip ? intersection(*clip, rect) : rect;
     }
+    if (m_preserves3D || !m_contentsRectClipsDescendants || !m_contentsClippingRect.hasNonZeroRadii()) {
+        for (const auto& child : m_children)
+            child->collectExportInput(input, segment, childClip, false);
+        return;
+    }
+    Region inCorners;
     for (const auto& child : m_children)
-        child->collectExportInput(input, segment, childClip, false);
+        child->collectExportInput(inCorners, segment, childClip, false);
+    uniteInPath(input, inCorners, SkPath::RRect(SkRRect(m_contentsClippingRect)), matrix);
 }
 
 bool SkiaCompositingLayer::exportChildrenChanged() const
