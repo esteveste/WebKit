@@ -330,6 +330,12 @@ private:
     bool hasExportInSubtree() const;
     bool hasExportBoundaryInSubtree(bool contained) const;
     bool takesInputInSubtree() const;
+    bool exportsOwnContentAlone(const ExportAncestry&, const ExportWalk&) const;
+    // Step 4: whether, as a paint root, it paints its own content alone.
+    bool paintsOwnContentAlone() const { return m_preserves3D || m_ownContentApart; }
+    // Whether it does more to its subtree than move and clip it.
+    bool isGroup() const { return opacity() != 1 || appliesGroupEffect(); }
+    bool appliesGroupEffect() const;
     void clearPaintedApart();
     bool hasBackdropReachingOut() const;
     std::optional<Exported::FixedImage> exportedFixedImage(const TransformationMatrix& toExport, ExportClipSpan innerClips, ExportClipPathSpan innerClipPaths, const TransformationMatrix& exportToPixels, bool unsaid, float deviceScale) const;
@@ -594,6 +600,9 @@ private:
     uint64_t m_autoExportID { 0 }; // Bruma (webkit-layers step 4): its id as an overlay, kept once given
     bool m_autoExported { false }; // exported as an overlay by this paint's table
     bool m_paintedApart { false }; // Bruma (webkit-layers step 4): a paint root of this paint's table
+    // Bruma (webkit-layers step 4): a flat layer whose own content alone is
+    // one, so the page's walk paints what is in it without that.
+    bool m_ownContentApart { false };
     // Bruma (webkit-layers step 4): in an export, the planes of the 3D
     // rendering context it establishes are painted apart, and so is it.
     bool m_exportSplits3D { false };
@@ -670,6 +679,8 @@ private:
     } m_transforms;
     // Bruma (#93): its matrix to what it is painted into: its export, if it
     // is in one, else the page.
+    // Its matrix where its children are painted: not its own content's, when that alone is apart.
+    const TransformationMatrix& subtreeTransform() const { return m_ownContentApart ? m_transforms.combined : paintTransform(); }
     const TransformationMatrix& paintTransform() const { return m_transforms.inExport ? *m_transforms.inExport : m_transforms.combined; }
 #if ENABLE(DAMAGE_TRACKING)
     bool m_damagePropagationEnabled { false };
