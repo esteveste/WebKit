@@ -345,51 +345,72 @@ void GraphicsLayerCoordinated::setExportFixedUnhandled(bool unhandled)
     noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
 }
 
-// Bruma (webkit-layers E1-H): the content rect of the first descendant that
-// is a hole, in this layer's coordinates, through layers that only
-// translate, for the tiles to be laid out around it. None when it is
-// transformed: the export's tiles then cover it (the layer table says the
-// export's parts could not be cut around it).
+// Bruma (webkit-layers E1-H): where the first hole that shows covers this
+// export, in its coordinates, for its tiles to be laid out around it. The
+// embedder is given the export's parts, cut on the compositing thread
+// (SkiaCompositingLayer::exportCutAround()), and what they hold must have
+// tiles. So it is no more than what is cut there, whatever happens there
+// before the next commit: only where the layers down to the hole do nothing
+// but move it and clip it to rects, none of them animated or scrolled. Their
+// round corners (and the hole's) show what is under them: the bands above and
+// below keep the rows they round. None for a hole past anything else, and
+// never a later hole instead.
 std::optional<FloatRect> GraphicsLayerCoordinated::exportHoleRect() const
 {
-    auto find = [](auto& find, const GraphicsLayer& layer, FloatPoint offset, unsigned depth) -> std::optional<FloatRect> {
-        if (depth > 4 || !layer.childrenTransform().isIdentity())
-            return std::nullopt;
-        offset.move(-layer.boundsOrigin().x(), -layer.boundsOrigin().y());
-        for (auto& child : layer.children()) {
-            auto& coordinated = downcast<GraphicsLayerCoordinated>(child.get());
-            if (!coordinated.transform().isIdentity())
-                continue;
-            auto position = offset;
-            position.moveBy(coordinated.position());
-            if (coordinated.m_exportHoleID && coordinated.m_exportHoleContents) {
-                // What of the content shows: inside its clip (a replaced
-                // element's content larger than its box is clipped to it,
-                // and the frame's border there is painted).
-                auto rect = *coordinated.m_exportHoleContents;
-                if (!coordinated.m_exportHoleClip.rect().isEmpty()) {
-                    // Its rounded corners show what is painted under them
-                    // (a frame's shadow, its background): the bands above
-                    // and below keep the rows they round.
-                    const auto& clip = coordinated.m_exportHoleClip;
-                    auto shown = clip.rect();
-                    const auto& radii = clip.radii();
-                    auto top = std::max(radii.topLeft().height(), radii.topRight().height());
-                    auto bottom = std::max(radii.bottomLeft().height(), radii.bottomRight().height());
-                    shown.shiftYEdgeTo(shown.y() + std::min(top, shown.height()));
-                    shown.shiftMaxYEdgeTo(std::max(shown.y(), shown.maxY() - bottom));
-                    rect.intersect(shown);
-                }
-                rect.moveBy(position);
-                rect.move(-coordinated.boundsOrigin().x(), -coordinated.boundsOrigin().y());
-                return rect;
-            }
-            if (auto rect = find(find, coordinated, position, depth + 1))
-                return rect;
-        }
-        return std::nullopt;
+    auto square = [](const FloatRoundedRect& clip) {
+        auto rect = clip.rect();
+        const auto& radii = clip.radii();
+        rect.shiftYEdgeTo(rect.y() + std::min(std::max(radii.topLeft().height(), radii.topRight().height()), rect.height()));
+        rect.shiftMaxYEdgeTo(std::max(rect.y(), rect.maxY() - std::max(radii.bottomLeft().height(), radii.bottomRight().height())));
+        return rect;
     };
-    return find(find, *this, { }, 0);
+    // Whether a hole that shows was met, in this layer or below it, and where
+    // it covers the export, from the origin of the layer's children. `clip` is
+    // the layers' down to them, none for layers that do anything else.
+    std::optional<FloatRect> covered;
+    auto find = [&](auto& find, const GraphicsLayerCoordinated& layer, const FloatPoint& offset, const std::optional<FloatRect>& clip) -> bool {
+        for (auto& currentChild : layer.children()) {
+            auto& child = downcast<GraphicsLayerCoordinated>(currentChild.get());
+            auto childClip = clip;
+            if (layer.preserves3D() || !layer.childrenTransform().isIdentity() || !child.transform().isIdentity() || child.opacity() != 1 || child.maskLayer()
+                || !child.m_animations.isEmpty() || child.scrollingNodeID())
+                childClip = std::nullopt;
+            auto position = offset;
+            position.moveBy(child.position());
+            auto origin = position;
+            origin.move(-child.boundsOrigin().x(), -child.boundsOrigin().y());
+            if (child.m_exportHoleID && child.m_exportHoleContents && child.contentsAreVisible()) {
+                if (childClip) {
+                    // What of the content shows: inside its clip (a replaced
+                    // element's content larger than its box is clipped to it,
+                    // and the frame's border there is painted).
+                    auto rect = *child.m_exportHoleContents;
+                    if (!child.m_exportHoleClip.rect().isEmpty())
+                        rect.intersect(square(child.m_exportHoleClip));
+                    rect.moveBy(origin);
+                    rect.intersect(*childClip);
+                    if (!rect.isEmpty())
+                        covered = rect;
+                }
+                return true;
+            }
+            if (childClip) {
+                // As SkiaCompositingLayer::exportAncestryOfChildren().
+                if (child.contentsRectClipsDescendants() && (child.contentsClippingRect().hasNonZeroRadii() || !child.contentsClippingRect().rect().contains(child.contentsRect()))) {
+                    auto rect = square(child.contentsClippingRect());
+                    rect.moveBy(origin);
+                    childClip->intersect(rect);
+                } else if (child.masksToBounds())
+                    childClip->intersect({ position, child.size() });
+            }
+            if (find(find, child, origin, childClip))
+                return true;
+        }
+        return false;
+    };
+    FloatPoint origin(-boundsOrigin().x(), -boundsOrigin().y());
+    find(find, *this, origin, FloatRect::infiniteRect());
+    return covered;
 }
 
 void GraphicsLayerCoordinated::setOpacity(float opacity)
