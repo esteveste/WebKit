@@ -35,8 +35,11 @@
 #include "GraphicsTypes.h"
 #include "NotImplemented.h"
 #include "PlatformDisplay.h"
+#include "Region.h"
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkBitmap.h>
+#include <skia/core/SkPath.h>
+#include <skia/core/SkRegion.h>
 #include <skia/gpu/ganesh/SkImageGanesh.h>
 #include <skia/gpu/ganesh/SkSurfaceGanesh.h>
 #include <skia/gpu/ganesh/gl/GrGLBackendSurface.h>
@@ -55,6 +58,17 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 namespace WebCore {
 namespace SkiaUtilities {
+
+Region regionForPath(const SkPath& path, const IntRect& bounds)
+{
+    SkRegion skiaRegion;
+    skiaRegion.setPath(path, SkRegion(SkIRect(bounds)));
+
+    Region region;
+    for (SkRegion::Iterator iterator(skiaRegion); !iterator.done(); iterator.next())
+        region.unite(IntRect(iterator.rect()));
+    return region;
+}
 
 GrBackendTexture createBackendTexture(const BitmapTexture& texture)
 {

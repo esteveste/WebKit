@@ -2328,8 +2328,11 @@ bool RenderBox::pushContentsClip(PaintInfo& paintInfo, const LayoutPoint& accumu
 
     paintInfo.context().clip(clipRect);
 
-    if (paintInfo.phase == PaintPhase::EventRegion || paintInfo.phase == PaintPhase::Accessibility)
+    if (paintInfo.phase == PaintPhase::EventRegion || paintInfo.phase == PaintPhase::Accessibility) {
         paintInfo.regionContext->pushClip(enclosingIntRect(clipRect));
+        if (style().border().hasBorderRadius())
+            paintInfo.regionContext->intersectClip(BorderShape::shapeForBorderRect(style(), LayoutRect(accumulatedOffset, borderBoxSize())).pathForInnerShape(deviceScaleFactor));
+    }
 
     return true;
 }

@@ -48,6 +48,8 @@ public:
 
     void pushClip(const IntRect&);
     void pushClip(const Path&, WindRule = WindRule::NonZero);
+    // Makes the last clip also clip to a path: a rect's round corners.
+    void intersectClip(const Path&);
     void popClip();
 
     virtual bool isEventRegionContext() const { return false; }
@@ -61,6 +63,8 @@ protected:
         std::optional<Region> shape;
     };
     void pushClip(Clip&&);
+    Clip clipForPath(const Path&, WindRule) const;
+    static void intersect(Clip&, const Clip&);
 
     Vector<Clip> m_clipStack;
 
@@ -96,6 +100,17 @@ public:
         if (m_context)
             m_context->pushClip(path, windRule);
         m_pushedClip = true;
+    }
+
+    // After any other clip of its own.
+    void intersectClip(const Path& path)
+    {
+        if (!m_pushedClip) {
+            pushClip(path, WindRule::NonZero);
+            return;
+        }
+        if (m_context)
+            m_context->intersectClip(path);
     }
 
     RegionContext* context() const { return const_cast<RegionContext*>(m_context.get()); }

@@ -43,6 +43,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/MathExtras.h>
 
 class SkImage;
+class SkPath;
 class SkSurface;
 class SkSurfaceProps;
 enum GrSurfaceOrigin : int;
@@ -51,7 +52,9 @@ namespace WebCore {
 
 class BitmapTexture;
 class GLFence;
+class IntRect;
 class IntSize;
+class Region;
 enum class BlendMode : uint8_t;
 enum class CompositeOperator : uint8_t;
 
@@ -84,6 +87,9 @@ inline SkSamplingOptions samplingOptionsForImageDraw(const SkMatrix& deviceMatri
     matrix.preConcat(SkMatrix::RectToRect(srcRect, dstRect));
     return samplingOptionsForMatrix(matrix);
 }
+
+// The pixels whose centers the path contains, in bounds.
+Region regionForPath(const SkPath&, const IntRect& bounds);
 
 // Creates a GrBackendTexture from a BitmapTexture's GL texture.
 GrBackendTexture createBackendTexture(const BitmapTexture&);

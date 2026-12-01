@@ -1292,6 +1292,17 @@ void RenderBlock::paintObject(PaintInfo& paintInfo, const LayoutPoint& paintOffs
             return;
     }
 
+    // What a layer that paints itself clips its contents to is applied to its foreground
+    // (RenderLayer::paintForegroundForFragments()), which its event region does not go through.
+    // Composited scrolling clips them with a layer, and their region is all of them.
+    RegionContextStateSaver contentsClip(paintPhase == PaintPhase::EventRegion ? paintInfo.regionContext : nullptr);
+    if (paintPhase == PaintPhase::EventRegion && hasNonVisibleOverflow() && layer()->isSelfPaintingLayer() && !layer()->usesCompositedScrolling()) {
+        const float deviceScaleFactor = document().deviceScaleFactor();
+        contentsClip.pushClip(enclosingIntRect(snapRectToDevicePixels(overflowClipRect(paintOffset, OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize, paintPhase), deviceScaleFactor)));
+        if (style().border().hasBorderRadius())
+            contentsClip.intersectClip(BorderShape::shapeForBorderRect(style(), LayoutRect(paintOffset, borderBoxSize())).pathForInnerShape(deviceScaleFactor));
+    }
+
     // Adjust our painting position if we're inside a scrolled layer (e.g., an overflow:auto div).
     LayoutPoint scrolledOffset = paintOffset;
     scrolledOffset.moveBy(-scrollPosition());

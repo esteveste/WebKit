@@ -30,9 +30,9 @@
 #include <wtf/TZoneMallocInlines.h>
 
 #if USE(SKIA)
+#include "SkiaUtilities.h"
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkPath.h>
-#include <skia/core/SkRegion.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #endif
 
@@ -63,23 +63,7 @@ void RegionContext::pushClip(const IntRect& clipRect)
     pushClip({ transformedClip, std::nullopt });
 }
 
-#if USE(SKIA)
-// The pixels whose centers the path contains, in bounds.
-static Region regionForPath(const Path& path, WindRule windRule, const IntRect& bounds)
-{
-    auto skiaPath = *path.platformPath();
-    skiaPath.setFillType(windRule == WindRule::EvenOdd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
-    SkRegion skiaRegion;
-    skiaRegion.setPath(skiaPath, SkRegion(SkIRect(bounds)));
-
-    Region region;
-    for (SkRegion::Iterator iterator(skiaRegion); !iterator.done(); iterator.next())
-        region.unite(IntRect(iterator.rect()));
-    return region;
-}
-#endif
-
-void RegionContext::pushClip(const Path& path, WindRule windRule)
+RegionContext::Clip RegionContext::clipForPath(const Path& path, WindRule windRule) const
 {
 #if USE(SKIA)
     auto transformedPath = path;
@@ -89,26 +73,45 @@ void RegionContext::pushClip(const Path& path, WindRule windRule)
     auto bounds = enclosingIntRect(transformedPath.boundingRect());
     if (!m_clipStack.isEmpty())
         bounds.intersect(m_clipStack.last().bounds);
-    pushClip({ bounds, regionForPath(transformedPath, windRule, bounds) });
+    auto skiaPath = *transformedPath.platformPath();
+    skiaPath.setFillType(windRule == WindRule::EvenOdd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
+    return { bounds, SkiaUtilities::regionForPath(skiaPath, bounds) };
 #else
     UNUSED_PARAM(windRule);
     // FIXME: Approximate paths better.
-    auto pathBounds = enclosingIntRect(path.boundingRect());
-    pushClip(pathBounds);
+    auto bounds = enclosingIntRect(path.boundingRect());
+    return { m_transformStack.isEmpty() ? bounds : m_transformStack.last().mapRect(bounds), std::nullopt };
 #endif
+}
+
+void RegionContext::intersect(Clip& clip, const Clip& other)
+{
+    clip.bounds.intersect(other.bounds);
+    if (!clip.shape)
+        clip.shape = other.shape;
+    else if (other.shape)
+        clip.shape->intersect(*other.shape);
+}
+
+void RegionContext::pushClip(const Path& path, WindRule windRule)
+{
+    pushClip(clipForPath(path, windRule));
 }
 
 void RegionContext::pushClip(Clip&& clip)
 {
-    if (!m_clipStack.isEmpty()) {
-        auto& last = m_clipStack.last();
-        clip.bounds.intersect(last.bounds);
-        if (!clip.shape)
-            clip.shape = last.shape;
-        else if (last.shape)
-            clip.shape->intersect(*last.shape);
-    }
+    if (!m_clipStack.isEmpty())
+        intersect(clip, m_clipStack.last());
     m_clipStack.append(WTF::move(clip));
+}
+
+void RegionContext::intersectClip(const Path& path)
+{
+    if (m_clipStack.isEmpty()) {
+        ASSERT_NOT_REACHED();
+        return;
+    }
+    intersect(m_clipStack.last(), clipForPath(path, WindRule::NonZero));
 }
 
 void RegionContext::popClip()

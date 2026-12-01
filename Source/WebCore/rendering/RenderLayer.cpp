@@ -3269,10 +3269,10 @@ void RenderLayer::clipToRect(GraphicsContext& context, GraphicsContextStateSaver
     }
 
     if (clipRect.affectedByRadius())
-        applyAncestorClippingForBorderRadius(context, paintingInfo, paintBehavior, rule);
+        applyAncestorClippingForBorderRadius(context, &regionContextStateSaver, paintingInfo, paintBehavior, rule);
 }
 
-void RenderLayer::applyAncestorClippingForBorderRadius(GraphicsContext& context, const LayerPaintingInfo& paintingInfo, OptionSet<PaintBehavior> paintBehavior, BorderRadiusClippingRule rule)
+void RenderLayer::applyAncestorClippingForBorderRadius(GraphicsContext& context, RegionContextStateSaver* regionContextStateSaver, const LayerPaintingInfo& paintingInfo, OptionSet<PaintBehavior> paintBehavior, BorderRadiusClippingRule rule)
 {
     float deviceScaleFactor = renderer().document().deviceScaleFactor();
 
@@ -3289,8 +3289,11 @@ void RenderLayer::applyAncestorClippingForBorderRadius(GraphicsContext& context,
             auto borderShape = BorderShape::shapeForBorderRect(layer->renderer().style(), adjustedClipRect);
             if (borderShape.innerShapeContains(paintingInfo.paintDirtyRect))
                 context.clip(snapRectToDevicePixels(intersection(paintingInfo.paintDirtyRect, adjustedClipRect), deviceScaleFactor));
-            else
+            else {
                 borderShape.clipToInnerShape(context, deviceScaleFactor);
+                if (regionContextStateSaver && paintingInfo.regionContext)
+                    regionContextStateSaver->intersectClip(borderShape.pathForInnerShape(deviceScaleFactor));
+            }
         }
 
         if (layer == paintingInfo.rootLayer)
@@ -3657,7 +3660,7 @@ GraphicsContext* RenderLayer::setupFilters(GraphicsContext& destinationContext, 
     Function<void(GraphicsContext&)> applyAdditionalDestinationClip;
     if (backgroundRect.affectedByRadius()) {
         applyAdditionalDestinationClip = [checkedThis = CheckedPtr { this }, &paintingInfo](GraphicsContext& context) {
-            checkedThis->applyAncestorClippingForBorderRadius(context, paintingInfo, paintingInfo.paintBehavior);
+            checkedThis->applyAncestorClippingForBorderRadius(context, nullptr, paintingInfo, paintingInfo.paintBehavior);
         };
     }
 
@@ -4469,10 +4472,13 @@ void RenderLayer::collectEventRegionForFragments(const LayerFragments& layerFrag
     for (const auto& fragment : layerFragments) {
         PaintInfo paintInfo(context, fragment.dirtyForegroundRect().rect(), PaintPhase::EventRegion, paintBehavior);
         paintInfo.regionContext = localPaintingInfo.regionContext;
-        paintInfo.regionContext->pushClip(enclosingIntRect(fragment.dirtyBackgroundRect().rect()));
+        RegionContextStateSaver regionContextStateSaver(localPaintingInfo.regionContext);
+        regionContextStateSaver.pushClip(enclosingIntRect(fragment.dirtyBackgroundRect().rect()));
+        GraphicsContextStateSaver stateSaver(context, fragment.dirtyBackgroundRect().affectedByRadius());
+        if (fragment.dirtyBackgroundRect().affectedByRadius())
+            applyAncestorClippingForBorderRadius(context, &regionContextStateSaver, localPaintingInfo, paintBehavior, DoNotIncludeSelfForBorderRadius);
 
         renderer().paint(paintInfo, paintOffsetForRenderer(fragment, localPaintingInfo));
-        paintInfo.regionContext->popClip();
     }
 }
 
