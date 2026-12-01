@@ -380,8 +380,12 @@ static void setLayers(WPEBuffer* buffer, ExportedLayerTable&& table)
         WPEBufferLayer entry { };
         entry.id = layer.id;
         entry.name = layer.name.data();
-        entry.is_hole = layer.isHole;
-        entry.is_overlay = layer.isOverlay;
+        static_assert(static_cast<unsigned>(ExportedLayerKind::Export) == WPE_BUFFER_LAYER_EXPORT);
+        static_assert(static_cast<unsigned>(ExportedLayerKind::Overlay) == WPE_BUFFER_LAYER_OVERLAY);
+        static_assert(static_cast<unsigned>(ExportedLayerKind::Hole) == WPE_BUFFER_LAYER_HOLE);
+        static_assert(static_cast<unsigned>(ExportedLayerKind::Picture) == WPE_BUFFER_LAYER_PICTURE);
+        static_assert(static_cast<unsigned>(ExportedLayerKind::Page) == WPE_BUFFER_LAYER_PAGE);
+        entry.kind = static_cast<WPEBufferLayerKind>(layer.kind);
         entry.is_hidden = layer.isHidden;
         entry.group = layer.group;
         setMatrix(layer.transform, entry.transform);
@@ -423,6 +427,12 @@ static void setLayers(WPEBuffer* buffer, ExportedLayerTable&& table)
         setClip(group.innerClip, entry.inner_clip);
         entry.opacity = group.opacity;
         setBackdrop(group.backdrop, entry.backdrop);
+        static_assert(static_cast<unsigned>(ExportedLayerBlend::Normal) == WPE_BUFFER_LAYER_BLEND_NORMAL);
+        static_assert(static_cast<unsigned>(ExportedLayerBlend::PlusLighter) == WPE_BUFFER_LAYER_BLEND_PLUS_LIGHTER);
+        entry.blend = static_cast<WPEBufferLayerBlend>(group.blend);
+        entry.is_captured = group.isCaptured;
+        entry.save = group.save;
+        setRect(group.saveRect, entry.save_rect);
         return entry;
     });
     wpe_buffer_set_layers(buffer, layers.span().data(), layers.size(), groups.span().data(), groups.size(), table.stamp);

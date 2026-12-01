@@ -72,11 +72,18 @@ header: "ExportedLayer.h"
     WebKit::ExportedLayerClip clip;
 }
 
+[CustomHeader] enum class WebKit::ExportedLayerKind : uint8_t {
+    Export,
+    Overlay,
+    Hole,
+    Picture,
+    Page
+}
+
 [CustomHeader] struct WebKit::ExportedLayer {
     uint64_t id;
     CString name;
-    bool isHole;
-    bool isOverlay;
+    WebKit::ExportedLayerKind kind;
     bool isHidden;
     uint32_t group;
     WebCore::TransformationMatrix transform;
@@ -96,6 +103,11 @@ header: "ExportedLayer.h"
     std::optional<WebKit::ExportedLayerImage> image;
 }
 
+[CustomHeader] enum class WebKit::ExportedLayerBlend : uint8_t {
+    Normal,
+    PlusLighter
+}
+
 [CustomHeader] struct WebKit::ExportedLayerGroup {
     uint32_t parent;
     WebCore::TransformationMatrix transform;
@@ -105,6 +117,10 @@ header: "ExportedLayer.h"
     WebKit::ExportedLayerClip innerClip;
     float opacity;
     std::optional<WebKit::ExportedLayerBackdrop> backdrop;
+    WebKit::ExportedLayerBlend blend;
+    bool isCaptured;
+    uint64_t save;
+    WebCore::FloatRect saveRect;
 }
 
 struct WebKit::ExportedLayerTable {

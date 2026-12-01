@@ -100,13 +100,17 @@ struct ExportedLayerImage {
     ExportedLayerClip clip;
 };
 
+// As WPEBufferLayerKind: contents painted apart, for a mark or because they
+// paint after a hole; a place for the embedder's content, or for a picture it
+// saved; the page's own area of the buffer.
+enum class ExportedLayerKind : uint8_t { Export, Overlay, Hole, Picture, Page };
+
 // WPEBufferLayer, which documents its fields and says which are not filled
 // yet.
 struct ExportedLayer {
     uint64_t id { 0 };
     CString name; // of its element, to debug with; null: not asked for
-    bool isHole { false }; // a place for the embedder's content; else contents painted apart
-    bool isOverlay { false }; // contents exported because it paints after a hole (no mark)
+    ExportedLayerKind kind { ExportedLayerKind::Export };
     bool isHidden { false }; // not drawn, and takes no pointer
     uint32_t group { 0 }; // its innermost group, 1 for the first; 0: none
     WebCore::TransformationMatrix transform; // its pixels to the page's device pixels
@@ -117,18 +121,21 @@ struct ExportedLayer {
     ExportedLayerClip outerClip;
     ExportedLayerClip innerClip; // from inside what is moved with it (it moves with it)
     uint32_t unrepresented { 0 }; // what applies to it the table cannot say
-    WebCore::FloatRect rect; // contents: its element's border box; hole: where the content goes
+    WebCore::FloatRect rect; // contents: its element's border box; hole, picture: where it goes
     WebCore::FloatSize request; // hole: the size its layout asks of the content
     std::optional<WebCore::FloatSize> natural; // hole: the content's natural size it was laid out for
-    Vector<ExportedLayerPart> parts; // contents: its pixels in the buffer
+    Vector<ExportedLayerPart> parts; // contents, the page: its pixels in the buffer
     Vector<WebCore::IntRect> input; // where it takes the pointer
     Vector<WebCore::IntRect> moveInput; // the part of `input` that listens for pointermove
     std::optional<ExportedLayerBackdrop> backdrop; // a backdrop-filter drawn under it
     std::optional<ExportedLayerImage> image; // contents: a background fixed to the page that starts it
 };
 
-// Entries (and groups) drawn as one picture, then filtered, clipped and faded
-// (WPEBufferLayerGroup, which documents its fields).
+// As WPEBufferLayerBlend.
+enum class ExportedLayerBlend : uint8_t { Normal, PlusLighter };
+
+// Entries (and groups) drawn as one picture, then filtered, clipped, faded
+// and blended (WPEBufferLayerGroup, which documents its fields).
 struct ExportedLayerGroup {
     uint32_t parent { 0 }; // 1 for the first; 0: none
     WebCore::TransformationMatrix transform;
@@ -138,6 +145,10 @@ struct ExportedLayerGroup {
     ExportedLayerClip innerClip;
     float opacity { 1 };
     std::optional<ExportedLayerBackdrop> backdrop;
+    ExportedLayerBlend blend { ExportedLayerBlend::Normal };
+    bool isCaptured { false }; // by a view transition, in this frame
+    uint64_t save { 0 }; // what its picture is saved under; 0: it is not
+    WebCore::FloatRect saveRect; // what of it is saved, in its pixels
 };
 
 } // namespace WebKit

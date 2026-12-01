@@ -45,7 +45,7 @@ G_BEGIN_DECLS
  * (wpe_buffer_get_layers_version()) before it reads any layers: with another
  * one, it would misread them.
  */
-#define WPE_BUFFER_LAYERS_VERSION 3
+#define WPE_BUFFER_LAYERS_VERSION 4
 
 /**
  * WPEBufferLayerUnrepresented:
@@ -233,23 +233,49 @@ typedef struct {
 } WPEBufferLayerBackdrop;
 
 /**
- * WPEBufferLayer:
- * @id: the id the page gave the layer
- * @name: (nullable): a name of its element, to debug with. Not filled yet
- * @is_hole: whether it is a place for content the embedder draws (an element
- *   marked data-wpe-export-hole) rather than contents the page painted apart
+ * WPEBufferLayerKind:
+ * @WPE_BUFFER_LAYER_EXPORT: contents the page painted apart for a mark
  *   (data-wpe-export)
- * @is_overlay: for contents, whether the page painted it apart because it
- *   paints after a hole (above that window) rather than for a mark: a
+ * @WPE_BUFFER_LAYER_OVERLAY: contents the page painted apart because they
+ *   paint after a hole (above that window) rather than for a mark: a
  *   composited layer outside every export, drawn where it is in the order of
- *   the layers and linked to nothing; its @id is the table's, kept while it
- *   stays one
+ *   the layers and linked to nothing
+ * @WPE_BUFFER_LAYER_HOLE: a place for content the embedder draws (an element
+ *   marked data-wpe-export-hole)
+ * @WPE_BUFFER_LAYER_PICTURE: a place for a picture the embedder saved (the
+ *   @save of a #WPEBufferLayerGroup of an earlier frame), all of it drawn
+ *   into the layer's rect, stretched to it; nothing if the embedder does not
+ *   have it. No frame has one yet
+ * @WPE_BUFFER_LAYER_PAGE: what the page painted in its own area of the
+ *   buffer, which is its one part. At most one, and only in a frame that has
+ *   that area in a group (whose effects are then not in its pixels): in any
+ *   other, it is below every layer, in no group. No frame has one yet
+ *
+ * The kind of a #WPEBufferLayer. Its contents are what an export or an
+ * overlay is.
+ */
+typedef enum {
+    WPE_BUFFER_LAYER_EXPORT,
+    WPE_BUFFER_LAYER_OVERLAY,
+    WPE_BUFFER_LAYER_HOLE,
+    WPE_BUFFER_LAYER_PICTURE,
+    WPE_BUFFER_LAYER_PAGE
+} WPEBufferLayerKind;
+
+/**
+ * WPEBufferLayer:
+ * @id: for an export or a hole, the id the page gave it; for an overlay, one
+ *   of the table's, kept while it stays one; for a picture, the @save it was
+ *   saved under; for the page, 0
+ * @name: (nullable): a name of its element, to debug with. Not filled yet
+ * @kind: a #WPEBufferLayerKind
  * @is_hidden: whether it is not drawn and takes no pointer, which an @opacity
  *   of 0 does not say (it takes the pointer, as on the web): a hole that is
  *   visibility: hidden, or either kind with its back face turned away and
  *   hidden (backface-visibility), its own or that of a flat element it is
  *   in, or turned edge-on (@transform then has no inverse). It keeps its
- *   place in the order; hidden contents have no @parts
+ *   place in the order; hidden contents have no @parts. A picture the page
+ *   still holds and does not show is hidden too
  * @group: the innermost #WPEBufferLayerGroup it is in, 1 for the first; 0:
  *   none. Always 0 for now
  * @transform: from the layer's pixels (its local space times the device
@@ -275,8 +301,10 @@ typedef struct {
  *   pixels)
  * @unrepresented: a #WPEBufferLayerUnrepresented set
  * @rect: x, y, width, height in the layer's pixels: for contents, its
- *   element's border box (empty: none); for a hole, where the content goes
- * @parts: (array length=n_parts): for contents, its pixels in the buffer
+ *   element's border box (empty: none); for a hole or a picture, where the
+ *   content or the picture goes
+ * @parts: (array length=n_parts): for contents and the page, its pixels in
+ *   the buffer
  * @n_parts: the number of @parts
  * @input: (array length=n_input): where it takes the pointer, in the layer's
  *   pixels, inside its clips; none: it takes no pointer. Contents have that
@@ -329,8 +357,7 @@ typedef struct {
 typedef struct {
     guint64 id;
     const char *name;
-    gboolean is_hole;
-    gboolean is_overlay;
+    WPEBufferLayerKind kind;
     gboolean is_hidden;
     guint group;
     double transform[16];
@@ -360,6 +387,21 @@ typedef struct {
 } WPEBufferLayer;
 
 /**
+ * WPEBufferLayerBlend:
+ * @WPE_BUFFER_LAYER_BLEND_NORMAL: over it
+ * @WPE_BUFFER_LAYER_BLEND_PLUS_LIGHTER: the two added, premultiplied, colour
+ *   and alpha, each 1 at most (mix-blend-mode: plus-lighter). No group has it
+ *   yet
+ *
+ * How the picture of a #WPEBufferLayerGroup goes with what is behind it in
+ * the group it is in (on the screen, for one in none).
+ */
+typedef enum {
+    WPE_BUFFER_LAYER_BLEND_NORMAL,
+    WPE_BUFFER_LAYER_BLEND_PLUS_LIGHTER
+} WPEBufferLayerBlend;
+
+/**
  * WPEBufferLayerGroup:
  * @parent: the group it is in, 1 for the first; 0: none. A group comes after
  *   the one it is in
@@ -373,16 +415,33 @@ typedef struct {
  *   group it is in. They stay or move as a #WPEBufferLayer's do
  * @outer_clip: the rest of the clips that stay, in the group's pixels
  * @inner_clip: the clips that move with it, in the group's pixels (its own
- *   clip-path too)
+ *   clip-path too, unless @is_captured)
  * @opacity: its opacity and its ancestors', multiplied, up to but not
- *   including the group's it is in
+ *   including the group's it is in (if @is_captured, its ancestors' alone)
  * @backdrop: (nullable): its backdrop-filter, drawn under its picture with
  *   its clips and opacity, and never part of it
+ * @blend: a #WPEBufferLayerBlend, applied last
+ * @is_captured: whether its element is captured by a view transition in this
+ *   frame. On the screen it is drawn as any other, but a picture saved of a
+ *   group it is in leaves it out, whether or not it has a @save of its own
+ * @save: if @is_captured, the id the embedder saves its picture under, which
+ *   no other picture has; 0: not saved (the page has its own). It is saved
+ *   once, from the first frame with this id, and kept until a frame has the
+ *   id neither here nor on a %WPE_BUFFER_LAYER_PICTURE
+ * @save_rect: what of it is saved, x, y, width, height in its pixels: the
+ *   saved picture is all of that, transparent where nothing is drawn
  *
  * Layers (and groups) that the page shows as one picture, in the plane
  * @transform gives: the embedder draws them together, then applies
- * @filters, the clips and @opacity to that, in this order. A group's layers
- * come one after the other. No frame has one yet.
+ * @filters, the clips and @opacity to that, in this order, and blends it. A
+ * group's layers come one after the other. No frame has one yet.
+ *
+ * The picture saved is the one before any of that, without @backdrop. What
+ * the element has of its own that a capture holds (its opacity, filter,
+ * clip-path and overflow clip) is therefore on the layers or on a group in
+ * it, and the captured group has what its ancestors apply to it, with the
+ * element's mix-blend-mode (@blend) and backdrop-filter (@backdrop), which a
+ * capture does not hold.
  */
 typedef struct {
     guint parent;
@@ -395,6 +454,10 @@ typedef struct {
     WPEBufferLayerClip inner_clip;
     float opacity;
     const WPEBufferLayerBackdrop *backdrop;
+    WPEBufferLayerBlend blend;
+    gboolean is_captured;
+    guint64 save;
+    float save_rect[4];
 } WPEBufferLayerGroup;
 
 G_END_DECLS
