@@ -3027,6 +3027,9 @@ void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data,
 
     if (!ownSegment && !m_masksToBounds)
         localBoundingRect = { };
+    // Its clip stays while what is in it scrolls, as paintSelfAndChildren() has it.
+    if (m_masksToBounds)
+        localBoundingRect.moveBy(m_boundsOrigin);
 
     if (includesFilterOutsets == IncludesFilterOutsets::Yes)
         localBoundingRect.expand(toFloatBoxExtent(unclippedFilterOutsets()));
