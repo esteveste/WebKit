@@ -661,7 +661,15 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     auto& rootLayer = m_sceneState->rootLayer().ensureSkiaTarget();
     rootLayer.setTransform(matrix);
     Vector<SkiaCompositingLayer::Exported> exported;
-    rootLayer.collectExportedLayers(exported, matrix.m11());
+    Vector<SkiaCompositingLayer::ExportedGroup> groups;
+    rootLayer.collectExportedLayers(exported, groups, matrix.m11());
+    m_exportGroups = groups.map([](const auto& group) {
+        ExportedLayerGroup out;
+        out.parent = group.parent;
+        out.transform = group.transform;
+        out.opacity = group.opacity;
+        return out;
+    });
 
     Vector<ExportPartToPlace> toPlace;
     // Step 5: the images planned, by identity: one stored for every entry
@@ -676,6 +684,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         else
             entry.kind = layer.overlay ? ExportedLayerKind::Overlay : ExportedLayerKind::Export;
         entry.isHidden = layer.hidden;
+        entry.group = layer.group;
         entry.transform = layer.transform;
         entry.opacity = layer.opacity;
         entry.clip = layer.clip;
@@ -1000,6 +1009,7 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
     }
     m_exportPlan.clear();
     table.stamp = m_exportStamp;
+    table.groups = std::exchange(m_exportGroups, { });
     m_surface->setExportedLayers(WTF::move(table));
 
 #if ENABLE(DAMAGE_TRACKING)

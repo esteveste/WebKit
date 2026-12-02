@@ -197,6 +197,7 @@ private:
         bool imageShared { false }; // stored for an earlier entry
     };
     Vector<PlannedExport> m_exportPlan;
+    Vector<ExportedLayerGroup> m_exportGroups; // of the table planned
     // Each part's slot: its room (capacity), the slot it was given in it, its
     // rect in the page and its contents version, as last planned.
     struct ExportSlot {

@@ -277,7 +277,7 @@ typedef enum {
  *   place in the order; hidden contents have no @parts. A picture the page
  *   still holds and does not show is hidden too
  * @group: the innermost #WPEBufferLayerGroup it is in, 1 for the first; 0:
- *   none. Always 0 for now
+ *   none
  * @transform: from the layer's pixels (its local space times the device
  *   scale) to the buffer's, in the order of CSS matrix3d(): a point (x, y)
  *   maps to ((x·m[0] + y·m[4] + m[12]) / w, (x·m[1] + y·m[5] + m[13]) / w),
@@ -434,7 +434,10 @@ typedef enum {
  * Layers (and groups) that the page shows as one picture, in the plane
  * @transform gives: the embedder draws them together, then applies
  * @filters, the clips and @opacity to that, in this order, and blends it. A
- * group's layers come one after the other. No frame has one yet.
+ * group's layers come one after the other. Only an opacity makes one yet (an
+ * element's outside every export, on two or more layers that draw
+ * something): no group has filters, clips, a backdrop, a blend or a capture
+ * yet, and its layers have all their clips.
  *
  * The picture saved is the one before any of that, without @backdrop. What
  * the element has of its own that a capture holds (its opacity, filter,

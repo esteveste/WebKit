@@ -165,6 +165,9 @@ public:
         };
         Kind kind { Kind::Contents };
         uint64_t id { 0 };
+        // The innermost group it is in (ExportedGroup), 1 for the first; 0:
+        // none. Its opacity is then up to that group's, not including it.
+        unsigned group { 0 };
         // Contents (step 4): exported by the table, not by a mark, because it
         // paints after a hole (above a window): an overlay, linked to no
         // window, drawn where it is in the table.
@@ -270,10 +273,19 @@ public:
     // to the page.
     using ExportClips = Vector<std::pair<FloatRoundedRect, TransformationMatrix>>;
     using ExportClipPaths = Vector<std::pair<SkPath, TransformationMatrix>>;
-    // The layer table of this tree, in paint order, computing the tree's
-    // transforms first (the next paint() computes them at the same time, so
-    // it paints what was planned). `deviceScale`: the page's device scale.
-    void collectExportedLayers(Vector<Exported>&, float deviceScale);
+    // Entries (and groups) the page shows as one picture, then faded
+    // (sdk-mirror.md 8.4): an opacity outside every export on two or more
+    // entries that draw something. Each after the one it is in.
+    struct ExportedGroup {
+        unsigned parent { 0 }; // 1 for the first; 0: none
+        TransformationMatrix transform; // its pixels to the page's device pixels
+        float opacity { 1 }; // its own and its ancestors', up to its parent's
+    };
+    // The layer table of this tree, in paint order, and its groups,
+    // computing the tree's transforms first (the next paint() computes them
+    // at the same time, so it paints what was planned). `deviceScale`: the
+    // page's device scale.
+    void collectExportedLayers(Vector<Exported>&, Vector<ExportedGroup>&, float deviceScale);
     // Paints this layer and its subtree (its own content alone if it
     // preserves 3D) in its own pixels, without its own opacity, into the
     // canvas: of a segmented one, only what `segment` holds.
@@ -331,6 +343,11 @@ private:
     bool hasExportBoundaryInSubtree(bool contained) const;
     bool takesInputInSubtree() const;
     bool exportsOwnContentAlone(const ExportAncestry&, const ExportWalk&) const;
+    bool isExportGroup(const ExportAncestry&) const;
+    static void foldExportGroup(Vector<Exported>&, size_t first, Vector<ExportedGroup>&, unsigned group);
+    // The opacity the table gives it: none of a group's, which is the
+    // group's (the embedder applies it to the group's picture).
+    float exportedOpacity() const { return m_isExportGroup ? 1 : opacity(); }
     // Step 4: whether, as a paint root, it paints its own content alone.
     bool paintsOwnContentAlone() const { return m_preserves3D || m_ownContentApart; }
     // Whether it does more to its subtree than move and clip it.
@@ -598,6 +615,9 @@ private:
     FloatRoundedRect m_contentsClippingRect;
     float m_opacity { 1 };
     uint64_t m_exportID { 0 };
+    // Bruma (sdk-mirror.md 8.4): an opacity group of the last table, whose
+    // opacity is the embedder's: everything in it is in the table.
+    bool m_isExportGroup { false };
     uint64_t m_autoExportID { 0 }; // Bruma (webkit-layers step 4): its id as an overlay, kept once given
     bool m_autoExported { false }; // exported as an overlay by this paint's table
     bool m_paintedApart { false }; // Bruma (webkit-layers step 4): a paint root of this paint's table

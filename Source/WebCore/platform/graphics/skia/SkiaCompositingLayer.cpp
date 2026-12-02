@@ -104,7 +104,13 @@ void SkiaCompositingLayer::setOpacity(float opacity)
     if (m_opacity == opacity)
         return;
 
+    // Bruma (sdk-mirror.md 8.4): a group's opacity is the embedder's, so a
+    // change of it repaints nothing (the next table carries it), unless it
+    // crosses what is painted at all.
+    const bool repaints = !m_isExportGroup || (m_opacity < s_opacityVisibilityThreshold) != (opacity < s_opacityVisibilityThreshold);
     m_opacity = opacity;
+    if (!repaints)
+        return;
     damageWholeLayer();
     groupPropertyChanged();
 }
@@ -432,6 +438,9 @@ std::optional<SkiaCompositingLayer::AnimationsState> SkiaCompositingLayer::syncA
 {
     auto damageIfOpacityChanged = [&](const AnimationsState* newState) {
         if (opacity() == opacityForAnimationsState(newState))
+            return;
+        // As setOpacity(): a group's is the embedder's.
+        if (m_isExportGroup && (opacity() < s_opacityVisibilityThreshold) == (opacityForAnimationsState(newState) < s_opacityVisibilityThreshold))
             return;
 
         damageWholeLayer();
@@ -1752,7 +1761,8 @@ static std::optional<FloatRoundedRect> roundedRectOfPath(const SkPath& path, con
 // applies, and the export it is in. Its clips from outside what the embedder
 // moves (an export or a hole), and from inside it (`inner`).
 struct SkiaCompositingLayer::ExportAncestry {
-    float opacity { 1 };
+    float opacity { 1 }; // up to its group's
+    unsigned group { 0 }; // the innermost group it is in (ExportedGroup), 1 for the first
     ExportClips clips;
     ExportClipPaths clipPaths;
     ExportClips innerClips;
@@ -1883,6 +1893,7 @@ void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, std::o
 // composited layers painted after a hole are all that can be above it.
 struct SkiaCompositingLayer::ExportWalk {
     bool afterHole { false };
+    Vector<ExportedGroup>* groups { nullptr };
     // What each hole met shows on the page (its shown rect inside its clip),
     // and whether it is covered by what stays in the page, below it: a layer
     // painted after it, with content of its own over it, that cannot be
@@ -1896,11 +1907,12 @@ struct SkiaCompositingLayer::ExportWalk {
     Vector<HoleShown> holesShown;
 };
 
-void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, float deviceScale)
+void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vector<ExportedGroup>& groups, float deviceScale)
 {
     m_exportPlanTime = MonotonicTime::now();
     computeTransformsAndAnimations({ }, { }, *m_exportPlanTime);
     ExportWalk walk;
+    walk.groups = &groups;
     collectExported(exported, { }, walk, deviceScale);
     for (auto& entry : exported) {
         if (entry.kind != Exported::Kind::Hole)
@@ -1960,10 +1972,17 @@ bool SkiaCompositingLayer::appliesGroupEffect() const
 // no pixel there, and an overlay would store it twice.
 bool SkiaCompositingLayer::exportsOwnContentAlone(const ExportAncestry& ancestry, const ExportWalk& walk) const
 {
-    if (!walk.afterHole || m_preserves3D || m_exportID || m_exportHoleID || ancestry.inExport || ancestry.hidden || hidesSubtree() || isGroup())
+    // In an opacity group (sdk-mirror.md 8.4, D11's slots), whatever it
+    // paints: the page's own area is in none, so nothing of the group can
+    // stay there. The group's own layer is one too: its opacity is the
+    // group's, so it does not make its content one picture apart.
+    const bool inGroup = ancestry.group;
+    if ((!walk.afterHole && !inGroup) || m_preserves3D || m_exportID || m_exportHoleID || ancestry.inExport || ancestry.hidden || hidesSubtree() || (m_isExportGroup ? appliesGroupEffect() : isGroup()))
         return false;
     if (!hasExportInSubtree() && !hasBackdropReachingOut())
         return false;
+    if (inGroup)
+        return !ancestry.transparent && (hasVisiblePaintableContent() || (m_visible && !m_exportInput.isEmpty() && walk.afterHole));
     auto isOverHole = [&](const FloatRect& rect) {
         auto onPage = m_transforms.combined.mapRect(rect);
         for (const auto& [clip, matrix] : ancestry.clips)
@@ -2274,8 +2293,8 @@ SkiaCompositingLayer::ExportAncestry SkiaCompositingLayer::exportAncestryWithSel
 {
     ExportAncestry own = ancestry;
     own.isPlane = false;
-    own.opacity *= opacity();
-    own.paintRoot.opacityBelow *= opacity();
+    own.opacity *= exportedOpacity();
+    own.paintRoot.opacityBelow *= exportedOpacity();
     auto& clips = moved ? own.innerClips : own.clips;
     auto& clipPaths = moved ? own.innerClipPaths : own.clipPaths;
     if (m_mask && m_mask->m_clipPath) {
@@ -2310,10 +2329,80 @@ SkiaCompositingLayer::ExportAncestry SkiaCompositingLayer::exportAncestryOfChild
     return forChildren;
 }
 
+// Bruma (sdk-mirror.md 8.4): whether its opacity makes what is in it one
+// picture of the embedder's: below 1, outside every export (one in an export
+// is the export's pixels, or said: GROUP), on something the embedder draws in
+// it. A marked export's own opacity is not one yet (an entry's opacity).
+bool SkiaCompositingLayer::isExportGroup(const ExportAncestry& outer) const
+{
+    return !outer.inExport && !outer.hidden && !hidesSubtree() && !m_preserves3D && !m_exportID && !m_exportHoleID
+        && opacity() < 1 && hasExportInSubtree();
+}
+
+// A group with fewer than two entries that draw something is no picture of
+// its own: its opacity goes on what is in it, as Chromium does with an effect
+// on one quad. Whether entries overlap is not asked (a grab or a motion can
+// make them overlap after the paint).
+void SkiaCompositingLayer::foldExportGroup(Vector<Exported>& exported, size_t first, Vector<ExportedGroup>& groups, unsigned group)
+{
+    auto isIn = [&](unsigned at) {
+        for (; at; at = groups[at - 1].parent) {
+            if (at == group)
+                return true;
+        }
+        return false;
+    };
+    unsigned drawing = 0;
+    for (size_t i = first; i < exported.size(); ++i) {
+        const auto& entry = exported[i];
+        if (isIn(entry.group) && !entry.hidden && (entry.kind == Exported::Kind::Hole || !entry.parts.isEmpty() || entry.backdrop || entry.fixedImage))
+            ++drawing;
+    }
+    if (drawing >= 2)
+        return;
+    const auto folded = groups[group - 1];
+    // Its groups are after it, so the indices past it go down by one.
+    auto renumber = [&](unsigned at) {
+        return at == group ? folded.parent : at > group ? at - 1 : at;
+    };
+    for (size_t i = first; i < exported.size(); ++i) {
+        auto& entry = exported[i];
+        if (entry.group == group)
+            entry.opacity *= folded.opacity;
+        entry.group = renumber(entry.group);
+    }
+    for (unsigned at = group; at < groups.size(); ++at) {
+        auto& inner = groups[at];
+        if (inner.parent == group)
+            inner.opacity *= folded.opacity;
+        inner.parent = renumber(inner.parent);
+    }
+    groups.removeAt(group - 1);
+}
+
 // In paint order: the children in theirs, the planes of a 3D rendering
 // context in the order they are sorted in.
-void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const ExportAncestry& ancestry, ExportWalk& walk, float deviceScale)
+void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const ExportAncestry& outer, ExportWalk& walk, float deviceScale)
 {
+    // An opacity group: what is in it has its opacity up to it.
+    const bool isGroup = isExportGroup(outer);
+    if (m_isExportGroup != isGroup) {
+        m_isExportGroup = isGroup;
+        // What it paints moves between the page and its slots.
+        damageWholeLayer();
+        groupPropertyChanged();
+    }
+    ExportAncestry ancestry = outer;
+    const size_t first = exported.size();
+    unsigned group = 0;
+    if (isGroup) {
+        auto transform = onPlane(m_transforms.combined);
+        transform.scale(1 / deviceScale);
+        walk.groups->append({ outer.group, transform, outer.opacity * opacity() });
+        group = walk.groups->size();
+        ancestry.group = group;
+        ancestry.opacity = 1;
+    }
     if (m_preserves3D && (ancestry.inExport ? m_exportSplits3D : walk.afterHole || hasExportInSubtree()))
         collectExported3DRenderingContext(exported, ancestry, walk, deviceScale);
     else if (exportsOwnContentAlone(ancestry, walk)) {
@@ -2323,6 +2412,8 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             child->collectExported(exported, forChildren, walk, deviceScale);
     } else
         collectExportedLayer(exported, ancestry, walk, deviceScale, ExportSelfOnly::No);
+    if (group)
+        foldExportGroup(exported, first, *walk.groups, group);
 }
 
 // Step 4: the 3D rendering context it establishes, plane by plane, in the
@@ -2476,12 +2567,15 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     // exported whole; its layers are candidates in turn, until that backdrop
     // is its overlay's own (what is behind an overlay is on the screen).
     const bool marked = m_exportID && !ancestry.inExport;
-    const bool canBeOverlay = walk.afterHole && !ancestry.inExport && !ancestry.hidden && !m_exportID && !m_exportHoleID;
+    // In an opacity group, anywhere: nothing of it stays in the page.
+    const bool canBeOverlay = (walk.afterHole || ancestry.group) && !ancestry.inExport && !ancestry.hidden && !m_exportID && !m_exportHoleID;
     bool automatic = false;
+    // Before every hole, a group's input alone stays the page's: nothing is
+    // in front of it there.
     if (canBeOverlay && selfOnly == ExportSelfOnly::Yes)
-        automatic = hasVisiblePaintableContent() || (m_visible && !m_exportInput.isEmpty());
+        automatic = hasVisiblePaintableContent() || (m_visible && !m_exportInput.isEmpty() && walk.afterHole);
     else if (canBeOverlay)
-        automatic = (isVisible() || takesInputInSubtree()) && !hasExportInSubtree() && !hasBackdropReachingOut();
+        automatic = (isVisible() || (takesInputInSubtree() && walk.afterHole)) && !hasExportInSubtree() && !hasBackdropReachingOut();
     if (automatic) {
         static std::atomic<uint64_t> s_lastAutoExportID { 0 };
         if (!m_autoExportID)
@@ -2564,6 +2658,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         hole.layer = this;
         hole.after = isPaintRoot ? 0 : m_exportSegment;
         hole.opacity = own.opacity;
+        hole.group = own.group;
         hole.hidden = ownHidden;
         // The clips from outside what is moved with it, and from inside (its
         // own clip-path and its content's clip too: the window is the
@@ -2645,6 +2740,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     entry.overlay = exportedAs.m_autoExported;
     entry.layer = this;
     entry.opacity = own.opacity;
+    entry.group = own.group;
     entry.hidden = selfOnly == ExportSelfOnly::Yes ? ownHidden : own.hidden;
     // Its own clip-path is in its pixels, but not in its own content's alone.
     const auto& outside = flatOwnContent ? own : ancestry;
