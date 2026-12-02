@@ -1817,6 +1817,9 @@ struct SkiaCompositingLayer::ExportAncestry {
         size_t clipPathsToIt { 0 };
         float opacityBelow { 1 };
         Cut* cut { nullptr };
+        // A view transition's captured element in its pixels, not a hole
+        // (10.2): its saved picture would hold that element too.
+        bool* capturedInPixels { nullptr };
     } paintRoot;
     // #101: a backdrop root above it (a clip-path, an opacity, a filter, a
     // blend mode or a mask of an ancestor): a glass under it reads what that
@@ -2365,14 +2368,19 @@ SkiaCompositingLayer::ExportAncestry SkiaCompositingLayer::exportAncestryOfChild
 // it whole, blended in its pixels).
 bool SkiaCompositingLayer::isExportGroup(const ExportAncestry& outer, bool isRoot) const
 {
-    // A picture's place (10.3) is one: its element's blend is its group's.
-    if (outer.inExport || outer.hidden || hidesSubtree() || m_preserves3D || m_exportID || (m_exportHoleID && !m_exportHoleIsPicture))
+    if (outer.hidden || hidesSubtree() || m_preserves3D)
         return false;
     const bool hasExport = hasExportInSubtree();
     // A captured element (10.2): one with the embedder's in it, saved, and
-    // one in a group, left out of a saved one.
-    if (m_exportCaptured && (hasExport || outer.group))
+    // one in a group, left out of a saved one. An export (a window's frame)
+    // or a hole (a window) too: its entries are its group's. In an export,
+    // only a hole has entries of its own (the rest is in the export's
+    // pixels, said below).
+    if (m_exportCaptured && (hasExport || outer.group) && (!outer.inExport || m_exportHoleID))
         return true;
+    // A picture's place (10.3) is one: its element's blend is its group's.
+    if (outer.inExport || m_exportID || (m_exportHoleID && !m_exportHoleIsPicture))
+        return false;
     if (blendsPlusLighter() && outer.blendIsolated && (hasExport || outer.group))
         return true;
     return (opacity() < 1 || exportedFilterSteps() || (!isRoot && isolatesPlusLighter())) && hasExport;
@@ -2533,7 +2541,11 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         }
     }
     // A captured element's own opacity, filter, clip-path or blend is in its
-    // picture, not on its group: not said apart yet (10.2), so said.
+    // picture, not on its group: not said apart yet (10.2), so said. So is
+    // one in an export's pixels (not a hole): the export's saved picture
+    // would hold it as well as its own (said on the export's entry).
+    if (m_exportCaptured && outer.inExport && !m_exportHoleID && outer.paintRoot.capturedInPixels)
+        *outer.paintRoot.capturedInPixels = true;
     if (group && m_exportCaptured && (opacity() < 1 || filter() || m_mask || m_blendMode)) {
         for (size_t i = first; i < exported.size(); ++i)
             exported[i].unrepresented.add(Exported::Unrepresented::Group);
@@ -2895,11 +2907,12 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     Vector<std::optional<Exported::Backdrop>> glass(segments.last);
     Vector<std::optional<Exported::FixedImage>> images(segments.last);
     ExportAncestry::Cut cut;
+    bool capturedInPixels = false;
 
     if (selfOnly == ExportSelfOnly::No) {
         if (!ancestry.inExport)
             forChildren.inExport = this;
-        forChildren.paintRoot = { entry.toPixels, &segments, &glass, &images, ancestry.innerClips.size(), ancestry.innerClipPaths.size(), forChildren.innerClips.size(), forChildren.innerClipPaths.size(), 1, &cut };
+        forChildren.paintRoot = { entry.toPixels, &segments, &glass, &images, ancestry.innerClips.size(), ancestry.innerClipPaths.size(), forChildren.innerClips.size(), forChildren.innerClipPaths.size(), 1, &cut, &capturedInPixels };
         forChildren.paintRootBelowBackdropRoot = ancestry.belowBackdropRoot;
         for (auto& child : m_children)
             child->collectExported(inside, forChildren, walk, deviceScale);
@@ -2938,7 +2951,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     }
     if (m_exportFixedUnhandled && !ownHidden)
         entry.unrepresented.add(Unrepresented::Fixed);
-    if (segments.broken)
+    if (segments.broken || capturedInPixels)
         entry.unrepresented.add(Unrepresented::Group);
     if (segments.backdropBroken)
         entry.unrepresented.add(Unrepresented::Backdrop);
