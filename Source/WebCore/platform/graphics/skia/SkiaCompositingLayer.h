@@ -280,6 +280,9 @@ public:
         unsigned parent { 0 }; // 1 for the first; 0: none
         TransformationMatrix transform; // its pixels to the page's device pixels
         float opacity { 1 }; // its own and its ancestors', up to its parent's
+        // Bruma (sdk-mirror.md 8.4, rule 1): its filter, in its pixels, which
+        // the embedder runs on its picture before its opacity.
+        Vector<SkiaCompositingLayerFilters::Step> filters;
     };
     // The layer table of this tree, in paint order, and its groups,
     // computing the tree's transforms first (the next paint() computes them
@@ -348,6 +351,12 @@ private:
     // The opacity the table gives it: none of a group's, which is the
     // group's (the embedder applies it to the group's picture).
     float exportedOpacity() const { return m_isExportGroup ? 1 : opacity(); }
+    // Its filter as steps the embedder runs (the running animation's while
+    // one runs), or none: none, or one with a step it cannot run.
+    std::optional<Vector<SkiaCompositingLayerFilters::Step>> exportedFilterSteps() const;
+    // Its group effects the table does not carry: all but a filter its
+    // export group carries.
+    bool appliesUnexportedGroupEffect() const;
     // Step 4: whether, as a paint root, it paints its own content alone.
     bool paintsOwnContentAlone() const { return m_preserves3D || m_ownContentApart; }
     // Whether it does more to its subtree than move and clip it.
@@ -618,6 +627,10 @@ private:
     // Bruma (sdk-mirror.md 8.4): an opacity group of the last table, whose
     // opacity is the embedder's: everything in it is in the table.
     bool m_isExportGroup { false };
+    // Bruma (sdk-mirror.md 8.4, rule 1): its group carries its filter, so
+    // what is in it is painted without it.
+    bool m_exportsFilter { false };
+    std::optional<Vector<SkiaCompositingLayerFilters::Step>> m_filterSteps;
     uint64_t m_autoExportID { 0 }; // Bruma (webkit-layers step 4): its id as an overlay, kept once given
     bool m_autoExported { false }; // exported as an overlay by this paint's table
     bool m_paintedApart { false }; // Bruma (webkit-layers step 4): a paint root of this paint's table

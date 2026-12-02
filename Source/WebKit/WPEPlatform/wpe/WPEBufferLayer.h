@@ -434,10 +434,11 @@ typedef enum {
  * Layers (and groups) that the page shows as one picture, in the plane
  * @transform gives: the embedder draws them together, then applies
  * @filters, the clips and @opacity to that, in this order, and blends it. A
- * group's layers come one after the other. Only an opacity makes one yet (an
- * element's outside every export, on two or more layers that draw
- * something): no group has filters, clips, a backdrop, a blend or a capture
- * yet, and its layers have all their clips.
+ * group's layers come one after the other. An element outside every export
+ * makes one with an opacity on two or more layers that draw something, or
+ * with a filter whose steps the table can say (blurs and colour matrices):
+ * no group has clips, a backdrop, a blend or a capture yet, and its layers
+ * have all their clips.
  *
  * The picture saved is the one before any of that, without @backdrop. What
  * the element has of its own that a capture holds (its opacity, filter,

@@ -252,8 +252,11 @@ void SkiaCompositingLayer::setFilters(const FilterOperations& filterOperations)
         if (!m_filter)
             return;
         m_filter = std::nullopt;
-    } else
+        m_filterSteps = std::nullopt;
+    } else {
         m_filter = { SkiaCompositingLayerFilters::create(filterOperations), filterOperations.outsets() };
+        m_filterSteps = SkiaCompositingLayerFilters::steps(filterOperations);
+    }
 
     groupPropertyChanged();
 }
@@ -1987,7 +1990,7 @@ bool SkiaCompositingLayer::exportsOwnContentAlone(const ExportAncestry& ancestry
     // stay there. The group's own layer is one too: its opacity is the
     // group's, so it does not make its content one picture apart.
     const bool inGroup = ancestry.group;
-    if ((!walk.afterHole && !inGroup) || m_preserves3D || m_exportID || m_exportHoleID || ancestry.inExport || ancestry.hidden || hidesSubtree() || (m_isExportGroup ? appliesGroupEffect() : isGroup()))
+    if ((!walk.afterHole && !inGroup) || m_preserves3D || m_exportID || m_exportHoleID || ancestry.inExport || ancestry.hidden || hidesSubtree() || (m_isExportGroup ? appliesUnexportedGroupEffect() : isGroup()))
         return false;
     if (!hasExportInSubtree() && !hasBackdropReachingOut())
         return false;
@@ -2314,7 +2317,8 @@ SkiaCompositingLayer::ExportAncestry SkiaCompositingLayer::exportAncestryWithSel
             clipPaths.append({ *m_mask->m_clipPath, m_mask->m_transforms.combined });
     } else if (m_mask)
         own.masked = true;
-    own.filtered |= !!filter();
+    // A filter its group carries is not in its pixels, nor in what is in it.
+    own.filtered |= filter() && !m_exportsFilter;
     own.blended |= !!m_blendMode;
     own.reflected |= !!m_replica;
     own.hidden |= hidesSubtree();
@@ -2346,12 +2350,26 @@ SkiaCompositingLayer::ExportAncestry SkiaCompositingLayer::exportAncestryOfChild
 bool SkiaCompositingLayer::isExportGroup(const ExportAncestry& outer) const
 {
     return !outer.inExport && !outer.hidden && !hidesSubtree() && !m_preserves3D && !m_exportID && !m_exportHoleID
-        && opacity() < 1 && hasExportInSubtree();
+        && (opacity() < 1 || exportedFilterSteps()) && hasExportInSubtree();
+}
+
+std::optional<Vector<SkiaCompositingLayerFilters::Step>> SkiaCompositingLayer::exportedFilterSteps() const
+{
+    if (!filter())
+        return std::nullopt;
+    if (m_animationsState && m_animationsState->isRunning && m_animationsState->filterOperations)
+        return SkiaCompositingLayerFilters::steps(*m_animationsState->filterOperations);
+    return m_filterSteps;
+}
+
+bool SkiaCompositingLayer::appliesUnexportedGroupEffect() const
+{
+    return (filter() && !m_exportsFilter) || (m_mask && !m_mask->m_clipPath) || m_blendMode || m_replica;
 }
 
 // A group with fewer than two entries that draw something is no picture of
 // its own: its opacity goes on what is in it, as Chromium does with an effect
-// on one quad. Whether entries overlap is not asked (a grab or a motion can
+// on one quad. One with a filter is kept: a filter is no entry's (rule 1). Whether entries overlap is not asked (a grab or a motion can
 // make them overlap after the paint).
 void SkiaCompositingLayer::foldExportGroup(Vector<Exported>& exported, size_t first, Vector<ExportedGroup>& groups, unsigned group)
 {
@@ -2368,7 +2386,7 @@ void SkiaCompositingLayer::foldExportGroup(Vector<Exported>& exported, size_t fi
         if (isIn(entry.group) && !entry.hidden && (entry.kind == Exported::Kind::Hole || !entry.parts.isEmpty() || entry.backdrop || entry.fixedImage))
             ++drawing;
     }
-    if (drawing >= 2)
+    if (drawing >= 2 || !groups[group - 1].filters.isEmpty())
         return;
     const auto folded = groups[group - 1];
     // Its groups are after it, so the indices past it go down by one.
@@ -2396,8 +2414,10 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
 {
     // An opacity group: what is in it has its opacity up to it.
     const bool isGroup = isExportGroup(outer);
-    if (m_isExportGroup != isGroup) {
+    auto filterSteps = isGroup ? exportedFilterSteps() : std::nullopt;
+    if (m_isExportGroup != isGroup || m_exportsFilter != !!filterSteps) {
         m_isExportGroup = isGroup;
+        m_exportsFilter = !!filterSteps;
         // What it paints moves between the page and its slots.
         damageWholeLayer();
         groupPropertyChanged();
@@ -2408,7 +2428,14 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     if (isGroup) {
         auto transform = onPlane(m_transforms.combined);
         transform.scale(1 / deviceScale);
-        walk.groups->append({ outer.group, transform, outer.opacity * opacity() });
+        walk.groups->append({ outer.group, transform, outer.opacity * opacity(), { } });
+        if (filterSteps) {
+            for (auto& step : *filterSteps) {
+                if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
+                    step.values[0] *= deviceScale;
+            }
+            walk.groups->last().filters = WTF::move(*filterSteps);
+        }
         group = walk.groups->size();
         ancestry.group = group;
         ancestry.opacity = 1;
@@ -2422,6 +2449,16 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             child->collectExported(exported, forChildren, walk, deviceScale);
     } else
         collectExportedLayer(exported, ancestry, walk, deviceScale, ExportSelfOnly::No);
+    // Its own clip-path clips after its filter, but is on its entries, before
+    // it: the same for colour matrices, not for a blur, which would spread
+    // past it. Said until a group carries its clips.
+    if (group && m_mask && m_mask->m_clipPath) {
+        const auto& filters = (*walk.groups)[group - 1].filters;
+        if (filters.containsIf([](const auto& step) { return step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur; })) {
+            for (size_t i = first; i < exported.size(); ++i)
+                exported[i].unrepresented.add(Exported::Unrepresented::Clip);
+        }
+    }
     if (group)
         foldExportGroup(exported, first, *walk.groups, group);
 }
@@ -2948,7 +2985,7 @@ void SkiaCompositingLayer::placeInExport(TransformationMatrix anchored, bool isR
     // Bruma (sdk-mirror.md 8.4): in an export's pixels, no group (the walk
     // that made it one does not come here), so its opacity repaints them.
     if (!isRoot)
-        m_isExportGroup = false;
+        m_isExportGroup = m_exportsFilter = false;
     if (m_transforms.inExport != self) {
         m_transforms.inExport = self;
         damageWholeLayer();
