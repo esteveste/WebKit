@@ -58,6 +58,7 @@ public:
     LayoutPoint NODELETE captureContentInset() const;
 
     bool canUseExistingLayers() const;
+    bool styleClipsOverflow() const;
 
     bool NODELETE paintsContent() const final;
 

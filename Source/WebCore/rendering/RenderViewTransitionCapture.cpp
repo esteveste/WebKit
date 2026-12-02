@@ -48,9 +48,19 @@ RenderViewTransitionCapture::RenderViewTransitionCapture(Type type, Document& do
 
 RenderViewTransitionCapture::~RenderViewTransitionCapture() = default;
 
+// effectiveOverflowX/Y checks paintContainmentApplies(), which requires element() != null and
+// therefore always returns false for pseudo-elements. Check usedContain() directly so that
+// contain: paint on ::view-transition-old/new correctly triggers overflow clipping.
+bool RenderViewTransitionCapture::styleClipsOverflow() const
+{
+    return effectiveOverflowX() != Overflow::Visible || effectiveOverflowY() != Overflow::Visible
+        || style().usedContain().contains(Style::ContainValue::Paint);
+}
+
 bool RenderViewTransitionCapture::canUseExistingLayers() const
 {
-    return !hasNonVisibleOverflow() && style().objectViewBox().isNone();
+    // The clip forced on ::view-transition-new(root) (updateFromStyle()) is one for the layers it hosts.
+    return !styleClipsOverflow() && style().objectViewBox().isNone();
 }
 
 RefPtr<ImageBuffer> RenderViewTransitionCapture::image()
@@ -155,11 +165,7 @@ void RenderViewTransitionCapture::updateFromStyle()
     // The ::view-transition-new(root) capture should hold exactly the snapshot containing
     // block without overflow, but can host layers that extend outside this area. Force overflow
     // clipping.
-    // effectiveOverflowX/Y checks paintContainmentApplies(), which requires element() != null and
-    // therefore always returns false for pseudo-elements. Check usedContain() directly so that
-    // contain: paint on ::view-transition-old/new correctly triggers overflow clipping.
-    if (effectiveOverflowX() != Overflow::Visible || effectiveOverflowY() != Overflow::Visible
-        || style().usedContain().contains(Style::ContainValue::Paint)
+    if (styleClipsOverflow()
         || (m_isRootElementCapture && style().pseudoElementType() == PseudoElementType::ViewTransitionNew))
         setHasNonVisibleOverflow();
 }
