@@ -2935,6 +2935,10 @@ void SkiaCompositingLayer::placeInExport(TransformationMatrix anchored, bool isR
     if (!isRoot && m_exportSplits3D)
         return;
     auto [self, forChildren] = transformsForSelfAndChildren(anchored);
+    // Bruma (sdk-mirror.md 8.4): in an export's pixels, no group (the walk
+    // that made it one does not come here), so its opacity repaints them.
+    if (!isRoot)
+        m_isExportGroup = false;
     if (m_transforms.inExport != self) {
         m_transforms.inExport = self;
         damageWholeLayer();
