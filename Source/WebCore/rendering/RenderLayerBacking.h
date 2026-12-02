@@ -83,6 +83,10 @@ public:
 
     RenderLayer& owningLayer() const { return m_owningLayer; }
 
+    // Bruma (sdk-mirror.md 10.2): whether a layer of its subtree, it
+    // included, is a hole (a window's place) of the layer table.
+    static bool hasExportHoleInSubtree(const RenderLayer&);
+
     // Included layers are non-z-order descendant layers that are painted into this backing.
     const InlineWeakKeyListHashSet<RenderLayer>& backingSharingLayers() const LIFETIME_BOUND { return m_backingSharingLayers; }
     void setBackingSharingLayers(InlineWeakKeyListHashSet<RenderLayer>&&);

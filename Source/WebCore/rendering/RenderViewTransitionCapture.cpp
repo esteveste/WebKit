@@ -106,7 +106,8 @@ void RenderViewTransitionCapture::paintReplaced(PaintInfo& paintInfo, const Layo
         return;
 
     RefPtr oldImage = m_oldImage;
-    if (!oldImage)
+    // Bruma (sdk-mirror.md 10.3): the embedder's picture is drawn there.
+    if (!oldImage || m_exportSave)
         return;
 
     LayoutRect replacedContentRect = this->replacedContentRect();

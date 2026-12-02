@@ -155,6 +155,7 @@ public:
     // Bruma (webkit-layers E1): exported (0: not), and step 2: a hole (0:
     // not), with where its content goes and that content's clip.
     void setExportID(uint64_t exportID, uint64_t holeID, const std::optional<FloatRect>& holeContents, const FloatRoundedRect& holeClip, const FloatSize& holeRequest, const std::optional<FloatSize>& holeNatural, uint64_t backdropID) WTF_REQUIRES_LOCK(m_lock);
+    void setExportCapture(bool captured, uint64_t save, const FloatRect& saveRect, bool holeIsPicture) WTF_REQUIRES_LOCK(m_lock); // Bruma (sdk-mirror.md 10.2)
     // Bruma (webkit-layers E1-H): where an exported layer's window shows
     // through, in layer coordinates: neither tiled nor exported.
     void setExportHoleRect(const std::optional<FloatRect>& hole, const std::optional<FloatRect>& box);
@@ -322,6 +323,10 @@ private:
     uint64_t m_exportID WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     uint64_t m_exportHoleID WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     uint64_t m_exportBackdropID WTF_GUARDED_BY_LOCK(m_lock) { 0 };
+    bool m_exportCaptured WTF_GUARDED_BY_LOCK(m_lock) { false };
+    uint64_t m_exportSave WTF_GUARDED_BY_LOCK(m_lock) { 0 };
+    FloatRect m_exportSaveRect WTF_GUARDED_BY_LOCK(m_lock);
+    bool m_exportHoleIsPicture WTF_GUARDED_BY_LOCK(m_lock) { false };
     std::optional<FloatRect> m_exportHoleContents WTF_GUARDED_BY_LOCK(m_lock);
     FloatRoundedRect m_exportHoleClip WTF_GUARDED_BY_LOCK(m_lock);
     FloatSize m_exportHoleRequest WTF_GUARDED_BY_LOCK(m_lock);

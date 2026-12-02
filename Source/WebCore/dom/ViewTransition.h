@@ -83,6 +83,9 @@ public:
     // nullptr represents an absent snapshot on an capturable element.
     std::optional<RefPtr<ImageBuffer>> oldImage;
     State oldState;
+    // Bruma (sdk-mirror.md 10.2): the id the embedder saved its old picture
+    // under, with the windows in it; 0: WebKit's own (oldImage).
+    uint64_t exportSave { 0 };
 
     WeakStyleable newElement;
     State newState;
@@ -212,6 +215,16 @@ public:
 
     RenderViewTransitionCapture* viewTransitionNewPseudoForCapturedElement(RenderLayerModelObject&);
 
+    // Bruma (sdk-mirror.md 10.2): in the frame of the old state, an element
+    // captured in it, as the embedder saves it: the id (0: not saved, left
+    // out of an enclosing one's) and what of it, in the renderer's
+    // coordinates. Only while a captured element has a window in it.
+    struct ExportCapture {
+        uint64_t save { 0 };
+        LayoutRect rect;
+    };
+    std::optional<ExportCapture> exportCaptureFor(const RenderLayerModelObject&) const;
+
     static constexpr Seconds defaultTimeout = 4_s;
 
 private:
@@ -236,6 +249,8 @@ private:
     ExceptionOr<void> checkForViewportSizeChange();
 
     void clearViewTransition();
+    void markExportCaptures(const Vector<CheckedRef<RenderLayerModelObject>>&);
+    void clearExportCaptures();
 
     // VisibilityChangeClient.
     void visibilityStateChanged() final;
@@ -247,6 +262,7 @@ private:
     bool isCrossDocument() { return m_isCrossDocument; }
 
     OrderedNamedElementsMap m_namedElements;
+    Vector<std::pair<SingleThreadWeakPtr<RenderLayerModelObject>, ExportCapture>> m_exportCaptures;
     ViewTransitionPhase m_phase { ViewTransitionPhase::PendingCapture };
     FloatSize m_initialLargeViewportSize;
     float m_initialPageZoom { 1 };

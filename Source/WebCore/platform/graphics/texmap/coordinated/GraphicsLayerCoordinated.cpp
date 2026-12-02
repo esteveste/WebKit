@@ -313,6 +313,24 @@ void GraphicsLayerCoordinated::setExportHoleContents(const std::optional<FloatRe
     noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
 }
 
+void GraphicsLayerCoordinated::setExportCapture(bool captured, uint64_t save, const FloatRect& rect)
+{
+    if (m_exportCaptured == captured && m_exportSave == save && m_exportSaveRect == rect)
+        return;
+    m_exportCaptured = captured;
+    m_exportSave = save;
+    m_exportSaveRect = rect;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
+void GraphicsLayerCoordinated::setExportHoleIsPicture(bool picture)
+{
+    if (m_exportHoleIsPicture == picture)
+        return;
+    m_exportHoleIsPicture = picture;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
 // Bruma (webkit-layers X3): its element's border box, in this layer's
 // coordinates (set by RenderLayerBacking with its geometry).
 void GraphicsLayerCoordinated::setExportBox(const std::optional<FloatRect>& box)
@@ -1267,6 +1285,7 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
 
     if (m_pendingChanges.contains(Change::Export)) {
         m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural, m_exportBackdropID);
+        m_platformLayer->setExportCapture(m_exportCaptured, m_exportSave, m_exportSaveRect, m_exportHoleIsPicture);
         PlatformImagePtr filtered = m_exportFixedImageFiltered ? m_exportFixedImageFiltered->platformImage() : PlatformImagePtr { };
         m_platformLayer->setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, WTF::move(filtered), m_exportFixedImageExact, m_exportFixedUnhandled);
     }

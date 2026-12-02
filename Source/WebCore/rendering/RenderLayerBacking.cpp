@@ -1515,8 +1515,15 @@ static void updateExportID(RenderLayerModelObject& renderer, GraphicsLayer* grap
         holeID = parseInteger<uint64_t>(element->getAttribute(holeAttribute.get())).value_or(0);
         backdropID = parseInteger<uint64_t>(element->getAttribute(backdropAttribute.get())).value_or(0);
     }
+    // Bruma (sdk-mirror.md 10.3): ::view-transition-old of a picture the
+    // embedder saved is a place for it, placed as a hole.
+    CheckedPtr capture = dynamicDowncast<RenderViewTransitionCapture>(renderer);
+    const bool picture = capture && capture->exportSave();
+    if (picture)
+        holeID = capture->exportSave();
     if (auto* layer = dynamicDowncast<GraphicsLayerCoordinated>(graphicsLayer)) {
         bool changed = layer->exportID() != exportID;
+        layer->setExportHoleIsPicture(picture);
         layer->setExportID(exportID);
         layer->setExportHoleID(holeID);
         layer->setExportBackdropID(backdropID);
@@ -1555,8 +1562,26 @@ static void updateExportBox(RenderLayerModelObject& renderer, GraphicsLayer* gra
         rect.move(offset);
         layer->setExportBox(FloatRect(rect));
     }
+    // Bruma (sdk-mirror.md 10.2): captured by a view transition in this
+    // frame, and what of it the embedder saves.
+    std::optional<ViewTransition::ExportCapture> captured;
+    if (RefPtr transition = renderer.document().activeViewTransition())
+        captured = transition->exportCaptureFor(renderer);
+    if (captured) {
+        auto rect = captured->rect;
+        rect.move(offset);
+        layer->setExportCapture(true, captured->save, FloatRect(rect));
+    } else
+        layer->setExportCapture(false, 0, { });
     if (!layer->exportHoleID() || !box) {
         layer->setExportHoleContents(std::nullopt, FloatRoundedRect(), { }, std::nullopt);
+        return;
+    }
+    // Bruma (sdk-mirror.md 10.3): a saved picture covers what the image would.
+    if (CheckedPtr capture = dynamicDowncast<RenderViewTransitionCapture>(*box); capture && capture->exportSave()) {
+        auto rect = capture->captureLocalOverflowRect();
+        rect.move(offset);
+        layer->setExportHoleContents(FloatRect(rect), FloatRoundedRect(), { }, std::nullopt);
         return;
     }
     CheckedPtr replaced = dynamicDowncast<RenderReplaced>(*box);
@@ -1573,6 +1598,23 @@ static void updateExportBox(RenderLayerModelObject& renderer, GraphicsLayer* gra
     UNUSED_PARAM(offset);
     UNUSED_PARAM(contentsBox);
 #endif
+}
+
+bool RenderLayerBacking::hasExportHoleInSubtree(const RenderLayer& layer)
+{
+#if USE(COORDINATED_GRAPHICS)
+    if (auto* backing = layer.backing()) {
+        if (auto* graphicsLayer = dynamicDowncast<GraphicsLayerCoordinated>(backing->graphicsLayer()); graphicsLayer && graphicsLayer->exportHoleID())
+            return true;
+    }
+    for (auto* child = layer.firstChild(); child; child = child->nextSibling()) {
+        if (hasExportHoleInSubtree(*child))
+            return true;
+    }
+#else
+    UNUSED_PARAM(layer);
+#endif
+    return false;
 }
 
 // This can only update things that don't require up-to-date layout.

@@ -61,6 +61,12 @@ public:
     void setExportBackdropID(uint64_t);
     void setExportHoleContents(const std::optional<FloatRect>&, const FloatRoundedRect&, const FloatSize& request, const std::optional<FloatSize>& natural);
     void setExportBox(const std::optional<FloatRect>&); // Bruma (webkit-layers X3)
+    // Bruma (sdk-mirror.md 10.2): captured by a view transition in this
+    // frame, with the id and the rect (this layer's coordinates) of the
+    // picture the embedder saves of it (0: none); and whether its hole is a
+    // place for such a picture (::view-transition-old) rather than a window.
+    void setExportCapture(bool captured, uint64_t save, const FloatRect&);
+    void setExportHoleIsPicture(bool);
     // Step 5: its contents image is a background fixed to the page, which the
     // table carries: the area its tiles cover and one tile, in CSS pixels of
     // the page, and its clip in this layer's coordinates (none: not one).
@@ -239,6 +245,10 @@ private:
     FloatSize m_exportHoleRequest;
     std::optional<FloatSize> m_exportHoleNatural;
     std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)
+    bool m_exportCaptured { false }; // Bruma (sdk-mirror.md 10.2)
+    uint64_t m_exportSave { 0 };
+    FloatRect m_exportSaveRect;
+    bool m_exportHoleIsPicture { false };
     std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
     FloatRect m_exportFixedImageTile;
     FloatRoundedRect m_exportFixedImageClip;

@@ -131,6 +131,17 @@ public:
     // On a clip-path's mask layer: the rect, rounded rect or ellipse its path
     // was built from, if it was (the table says those as clips, not paths).
     void setClipShape(const std::optional<FloatRoundedRect>& shape) { m_clipShape = shape; }
+    // Bruma (sdk-mirror.md 10.2): captured by a view transition in this
+    // frame (a group, left out of a saved enclosing one), with the id and
+    // rect (layer coordinates) of the picture the embedder saves of it (0:
+    // none); and whether its hole is a place for such a picture.
+    void setExportCapture(bool captured, uint64_t save, const FloatRect& saveRect, bool holeIsPicture)
+    {
+        m_exportCaptured = captured;
+        m_exportSave = save;
+        m_exportSaveRect = saveRect;
+        m_exportHoleIsPicture = holeIsPicture;
+    }
     // X3: its element's border box, in layer coordinates: the frame's box.
     void setExportBox(const std::optional<FloatRect>& box) { m_exportBox = box; }
     // X2b: where this layer takes the pointer (its event region), in layer
@@ -142,7 +153,9 @@ public:
     // An entry of the layer table. Each has its own pixel space, the layer's
     // local space times the device scale; every rect of it is in that space.
     struct Exported {
-        enum class Kind : uint8_t { Contents, Hole };
+        // Picture: a place for a picture the embedder saved (sdk-mirror.md
+        // 10.3), placed as a hole is; its id is the picture's save.
+        enum class Kind : uint8_t { Contents, Hole, Picture };
         // What applies to it that the table cannot say (the embedder reports
         // it; a check fails on it).
         enum class Unrepresented : uint32_t {
@@ -290,6 +303,12 @@ public:
         // last. plus-lighter alone (sdk-mirror.md 10.5, D12).
         enum class Blend : uint8_t { Normal, PlusLighter };
         Blend blend { Blend::Normal };
+        // Its element is captured by a view transition in this frame
+        // (sdk-mirror.md 10.2): the embedder saves its picture under `save`
+        // (0: not saved), `saveRect` of it, in its pixels.
+        bool isCaptured { false };
+        uint64_t save { 0 };
+        FloatRect saveRect;
     };
     // The layer table of this tree, in paint order, and its groups,
     // computing the tree's transforms first (the next paint() computes them
@@ -656,6 +675,10 @@ private:
     // rendering context it establishes are painted apart, and so is it.
     bool m_exportSplits3D { false };
     uint64_t m_exportHoleID { 0 }; // Bruma (webkit-layers step 2)
+    bool m_exportCaptured { false }; // Bruma (sdk-mirror.md 10.2)
+    uint64_t m_exportSave { 0 };
+    FloatRect m_exportSaveRect;
+    bool m_exportHoleIsPicture { false };
     uint64_t m_exportBackdropID { 0 }; // Bruma (webkit-layers step 5)
     std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
     FloatRect m_exportFixedImageTile;

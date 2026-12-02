@@ -1936,7 +1936,7 @@ void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vec
     walk.root = this;
     collectExported(exported, { }, walk, deviceScale);
     for (auto& entry : exported) {
-        if (entry.kind != Exported::Kind::Hole)
+        if (entry.kind == Exported::Kind::Contents)
             continue;
         if (walk.holesShown.containsIf([&](const auto& hole) { return hole.covered && hole.layer == entry.layer.get(); }))
             entry.unrepresented.add(Exported::Unrepresented::Order);
@@ -2365,9 +2365,14 @@ SkiaCompositingLayer::ExportAncestry SkiaCompositingLayer::exportAncestryOfChild
 // it whole, blended in its pixels).
 bool SkiaCompositingLayer::isExportGroup(const ExportAncestry& outer, bool isRoot) const
 {
-    if (outer.inExport || outer.hidden || hidesSubtree() || m_preserves3D || m_exportID || m_exportHoleID)
+    // A picture's place (10.3) is one: its element's blend is its group's.
+    if (outer.inExport || outer.hidden || hidesSubtree() || m_preserves3D || m_exportID || (m_exportHoleID && !m_exportHoleIsPicture))
         return false;
     const bool hasExport = hasExportInSubtree();
+    // A captured element (10.2): one with the embedder's in it, saved, and
+    // one in a group, left out of a saved one.
+    if (m_exportCaptured && (hasExport || outer.group))
+        return true;
     if (blendsPlusLighter() && outer.blendIsolated && (hasExport || outer.group))
         return true;
     return (opacity() < 1 || exportedFilterSteps() || (!isRoot && isolatesPlusLighter())) && hasExport;
@@ -2412,11 +2417,11 @@ void SkiaCompositingLayer::foldExportGroup(Vector<Exported>& exported, size_t fi
     unsigned drawing = 0;
     for (size_t i = first; i < exported.size(); ++i) {
         const auto& entry = exported[i];
-        if (isIn(entry.group) && !entry.hidden && (entry.kind == Exported::Kind::Hole || !entry.parts.isEmpty() || entry.backdrop || entry.fixedImage))
+        if (isIn(entry.group) && !entry.hidden && (entry.kind != Exported::Kind::Contents || !entry.parts.isEmpty() || entry.backdrop || entry.fixedImage))
             ++drawing;
     }
     const auto& kept = groups[group - 1];
-    if (drawing >= 2 || !kept.filters.isEmpty() || kept.innerClip.rect || !kept.innerClip.paths.isEmpty() || kept.blend != ExportedGroup::Blend::Normal)
+    if (drawing >= 2 || kept.isCaptured || !kept.filters.isEmpty() || kept.innerClip.rect || !kept.innerClip.paths.isEmpty() || kept.blend != ExportedGroup::Blend::Normal)
         return;
     for (unsigned at = group; at < groups.size(); ++at) {
         if (groups[at].parent == group && groups[at].blend != ExportedGroup::Blend::Normal)
@@ -2468,6 +2473,13 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         walk.groups->append({ outer.group, transform, outer.opacity * opacity(), { } });
         if (blendOnGroup)
             walk.groups->last().blend = ExportedGroup::Blend::PlusLighter;
+        if (m_exportCaptured) {
+            auto& captured = walk.groups->last();
+            captured.isCaptured = true;
+            captured.save = m_exportSave;
+            captured.saveRect = m_exportSaveRect;
+            captured.saveRect.scale(deviceScale);
+        }
         if (filterSteps) {
             for (auto& step : *filterSteps) {
                 if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
@@ -2519,6 +2531,12 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             for (size_t i = first; i < exported.size(); ++i)
                 exported[i].unrepresented.add(Exported::Unrepresented::Clip);
         }
+    }
+    // A captured element's own opacity, filter, clip-path or blend is in its
+    // picture, not on its group: not said apart yet (10.2), so said.
+    if (group && m_exportCaptured && (opacity() < 1 || filter() || m_mask || m_blendMode)) {
+        for (size_t i = first; i < exported.size(); ++i)
+            exported[i].unrepresented.add(Exported::Unrepresented::Group);
     }
     if (group)
         foldExportGroup(exported, first, *walk.groups, group);
@@ -2761,7 +2779,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     Vector<Exported> inside;
     if (m_exportHoleID) {
         Exported hole;
-        hole.kind = Exported::Kind::Hole;
+        hole.kind = m_exportHoleIsPicture ? Exported::Kind::Picture : Exported::Kind::Hole;
         hole.id = m_exportHoleID;
         hole.layer = this;
         hole.after = isPaintRoot ? 0 : m_exportSegment;

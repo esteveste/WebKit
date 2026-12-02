@@ -672,6 +672,9 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
             out.filters.append({ step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur ? ExportedLayerFilterKind::Blur : ExportedLayerFilterKind::Matrix, step.values });
         out.innerClip = exportedClip(group.innerClip.rect, group.innerClip.paths);
         out.blend = group.blend == SkiaCompositingLayer::ExportedGroup::Blend::PlusLighter ? ExportedLayerBlend::PlusLighter : ExportedLayerBlend::Normal;
+        out.isCaptured = group.isCaptured;
+        out.save = group.save;
+        out.saveRect = group.saveRect;
         return out;
     });
 
@@ -685,6 +688,8 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.id = layer.id;
         if (layer.kind == SkiaCompositingLayer::Exported::Kind::Hole)
             entry.kind = ExportedLayerKind::Hole;
+        else if (layer.kind == SkiaCompositingLayer::Exported::Kind::Picture)
+            entry.kind = ExportedLayerKind::Picture;
         else
             entry.kind = layer.overlay ? ExportedLayerKind::Overlay : ExportedLayerKind::Export;
         entry.isHidden = layer.hidden;

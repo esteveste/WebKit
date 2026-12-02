@@ -66,6 +66,11 @@ public:
 
     RefPtr<ImageBuffer> image();
 
+    // Bruma (sdk-mirror.md 10.3): the id of the picture the embedder saved of
+    // the old state, drawn in place of the image (0: the image).
+    void setExportSave(uint64_t save) { m_exportSave = save; }
+    uint64_t exportSave() const { return m_exportSave; }
+
 private:
     ASCIILiteral renderName() const override { return "RenderViewTransitionCapture"_s; }
     String debugDescription() const override;
@@ -89,6 +94,7 @@ private:
     // Scale factor between the intrinsic size and the replaced content rect size.
     FloatSize m_scale;
     bool m_isRootElementCapture;
+    uint64_t m_exportSave { 0 };
 };
 
 } // namespace WebCore

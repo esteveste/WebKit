@@ -52,6 +52,7 @@
 #include "RenderFragmentedFlow.h"
 #include "RenderInline.h"
 #include "RenderLayer.h"
+#include "RenderLayerBacking.h"
 #include "RenderLayerModelObject.h"
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
@@ -605,6 +606,7 @@ ExceptionOr<void> ViewTransition::captureOldState()
         auto transitionName = effectiveViewTransitionName(renderer, element, document()->styleScope(), isCrossDocument());
         m_namedElements.add(transitionName, capture);
     }
+    markExportCaptures(captureRenderers);
 
     for (auto& [name, capturedElement] : m_namedElements.map()) {
         if (capturedElement->oldState.intersectsViewport && capturedElement->oldImage) {
@@ -774,6 +776,7 @@ void ViewTransition::activateViewTransition()
         return;
 
     protect(document())->clearRenderingIsSuppressedForViewTransition();
+    clearExportCaptures();
 
     // Ensure style & layout are up-to-date.
     protect(document())->updateLayoutIgnorePendingStylesheets();
@@ -877,6 +880,7 @@ void ViewTransition::clearViewTransition()
 
     Ref document = *this->document();
     ASSERT(document->activeViewTransition() == this);
+    clearExportCaptures();
 
     for (auto& [name, capturedElement] : m_namedElements.map()) {
         if (auto newStyleable = capturedElement->newElement.styleable())
@@ -1163,6 +1167,78 @@ TextStream& operator<<(TextStream& ts, ViewTransitionPhase phase)
     case ViewTransitionPhase::Done: ts << "Done"_s; break;
     }
     return ts;
+}
+
+
+// Bruma (sdk-mirror.md 10.2): where a captured element has a window in it
+// (a hole), its old picture is the embedder's, saved from the frame of the
+// old state, where the element is a group of its own (one layer, composited
+// for that frame). Then every captured element is marked, so that the
+// picture saved of one leaves out the others in it; one without a window
+// keeps WebKit's picture (save 0). The root's group is the view's layer, and
+// it saves the snapshot containing block.
+void ViewTransition::markExportCaptures(const Vector<CheckedRef<RenderLayerModelObject>>& renderers)
+{
+    auto layerOf = [](RenderLayerModelObject& renderer) -> RenderLayerModelObject& {
+        if (renderer.isDocumentElementRenderer())
+            return renderer.view();
+        return renderer;
+    };
+    auto hasWindow = [&](RenderLayerModelObject& renderer) {
+        CheckedPtr layer = layerOf(renderer).layer();
+        return layer && RenderLayerBacking::hasExportHoleInSubtree(*layer);
+    };
+    if (!std::ranges::any_of(renderers, [&](auto& renderer) { return hasWindow(renderer.get()); }))
+        return;
+    static uint64_t s_lastSave = 0;
+    for (auto& renderer : renderers) {
+        CapturedElement* captured = nullptr;
+        if (auto styleable = Styleable::fromRenderer(renderer.get()))
+            captured = m_namedElements.find(effectiveViewTransitionName(renderer.get(), protect(styleable->element), document()->styleScope(), isCrossDocument()));
+        ExportCapture capture;
+        auto& marked = layerOf(renderer.get());
+        if (hasWindow(renderer.get())) {
+            capture.save = ++s_lastSave;
+            if (captured)
+                captured->exportSave = capture.save;
+        }
+        if (renderer->isDocumentElementRenderer())
+            capture.rect = LayoutRect(LayoutPoint(renderer->view().frameView().scrollPosition()), containingBlockRect().size());
+        else if (captured)
+            capture.rect = captured->oldState.overflowRect;
+        m_exportCaptures.append({ marked, capture });
+        if (CheckedPtr layer = marked.layer()) {
+            layer->setNeedsPostLayoutCompositingUpdate();
+            layer->setNeedsCompositingConfigurationUpdate();
+            layer->setNeedsCompositingGeometryUpdate();
+        }
+    }
+    // In this rendering update's flush (layout is up to date).
+    if (CheckedPtr view = document()->renderView())
+        view->compositor().updateCompositingLayers(CompositingUpdateType::AfterLayout);
+}
+
+void ViewTransition::clearExportCaptures()
+{
+    for (auto& [renderer, capture] : std::exchange(m_exportCaptures, { })) {
+        if (!renderer)
+            continue;
+        if (CheckedPtr layer = renderer->layer()) {
+            layer->setNeedsPostLayoutCompositingUpdate();
+            layer->setNeedsCompositingConfigurationUpdate();
+            layer->setNeedsCompositingGeometryUpdate();
+            layer->compositor().scheduleCompositingLayerUpdate();
+        }
+    }
+}
+
+auto ViewTransition::exportCaptureFor(const RenderLayerModelObject& renderer) const -> std::optional<ExportCapture>
+{
+    for (auto& [marked, capture] : m_exportCaptures) {
+        if (marked.get() == &renderer)
+            return capture;
+    }
+    return std::nullopt;
 }
 
 }

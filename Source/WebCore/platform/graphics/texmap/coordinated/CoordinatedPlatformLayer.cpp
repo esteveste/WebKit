@@ -408,6 +408,19 @@ void CoordinatedPlatformLayer::setExportID(uint64_t exportID, uint64_t holeID, c
     notifyCompositionRequired();
 }
 
+void CoordinatedPlatformLayer::setExportCapture(bool captured, uint64_t save, const FloatRect& saveRect, bool holeIsPicture)
+{
+    assertIsHeld(m_lock);
+    if (m_exportCaptured == captured && m_exportSave == save && m_exportSaveRect == saveRect && m_exportHoleIsPicture == holeIsPicture)
+        return;
+    m_exportCaptured = captured;
+    m_exportSave = save;
+    m_exportSaveRect = saveRect;
+    m_exportHoleIsPicture = holeIsPicture;
+    m_pendingChanges.add(Change::ExportID);
+    notifyCompositionRequired();
+}
+
 void CoordinatedPlatformLayer::setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip, PlatformImagePtr&& filtered, const std::optional<FloatRect>& exact, bool unhandled)
 {
     assertIsHeld(m_lock);
@@ -1419,6 +1432,7 @@ void CoordinatedPlatformLayer::flushCompositingStateOnSkiaTarget(const OptionSet
             layer.setExportBackdropID(m_exportBackdropID);
             layer.setExportHole(m_exportHoleID, m_exportHoleContents.value_or(FloatRect { }), m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural);
             layer.setExportBox(m_exportBoxRect);
+            layer.setExportCapture(m_exportCaptured, m_exportSave, m_exportSaveRect, m_exportHoleIsPicture);
             layer.setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, m_exportFixedImageFiltered, m_exportFixedImageExact, m_exportFixedUnhandled);
             layer.setExportInput(m_eventRegion.region().rects());
             m_pendingChanges.remove(Change::ExportID);
