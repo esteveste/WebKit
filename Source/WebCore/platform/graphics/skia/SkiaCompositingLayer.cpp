@@ -130,6 +130,16 @@ void SkiaCompositingLayer::setChildren(Vector<Ref<SkiaCompositingLayer>>&& newCh
     if (m_children == newChildren)
         return;
 
+#if ENABLE(DAMAGE_TRACKING)
+    // A child that comes from another parent is drawn under other ancestors' opacity, filters and masks: what
+    // it paints changed even where its rect did not, which the layer rect tracker cannot see. So it is damaged
+    // as a change of its own group properties would be.
+    for (auto& child : newChildren) {
+        if (child->m_parent.get() != this)
+            child->groupPropertyChanged();
+    }
+#endif
+
     while (!m_children.isEmpty()) {
         auto child = m_children.takeLast();
         child->m_parent = nullptr;
