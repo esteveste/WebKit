@@ -3347,12 +3347,19 @@ void SkiaCompositingLayer::paintWithOpacity(SkCanvas& canvas, PaintContext& cont
         overlapRects.append(data.overlapRegion.bounds());
     }
 
+    // Its blend mode (or one it inherits) is how the group meets what is
+    // behind it, after its opacity: inside, the group is painted with none,
+    // where it would meet only the transparent surface.
     SkPaint layerPaint;
     layerPaint.setAlphaf(context.opacity);
+    if (auto blendMode = context.blendMode ? context.blendMode : m_blendMode)
+        layerPaint.setBlendMode(*blendMode);
     for (const auto& rect : overlapRects) {
         SkAutoCanvasRestore autoRestore(&canvas, true);
         paintWithIntermediateSurface(canvas, context, rect, &layerPaint, [&](SkCanvas& canvas, PaintContext& context) {
             SetForScope scopedOpacity(context.opacity, 1);
+            SetForScope scopedBlendMode(context.blendMode, std::nullopt);
+            SetForScope scopedBlendComposited(context.blendComposited, this);
             paintWithReplica(canvas, context);
         });
     }
@@ -3374,7 +3381,8 @@ void SkiaCompositingLayer::paintWithBlendMode(SkCanvas& canvas, PaintContext& co
     }
 #endif
 
-    auto blendMode = m_blendMode;
+    // One its opacity group composites with is not applied again.
+    auto blendMode = context.blendComposited == this ? std::nullopt : m_blendMode;
     if (!blendMode && m_shouldBlend)
         blendMode = SkBlendMode::kSrcOver;
     SetForScope scopedBlendMode(context.blendMode, context.blendMode ? context.blendMode : blendMode);

@@ -482,6 +482,9 @@ private:
         const SkiaDamageRegion* damageRegionOrNull() const { return compositingDamageRegion ? &*compositingDamageRegion : nullptr; }
         float opacity { 1 };
         std::optional<SkBlendMode> blendMode;
+        // The layer whose own blend mode composites what is being painted
+        // (paintWithOpacity()), so painting it does not blend again.
+        const SkiaCompositingLayer* blendComposited { nullptr };
         sk_sp<SkColorFilter> colorFilter;
         TransformationMatrix accumulatedReplicaTransform;
         RefPtr<SkiaCompositingLayer> paintingBackdropForLayer;
