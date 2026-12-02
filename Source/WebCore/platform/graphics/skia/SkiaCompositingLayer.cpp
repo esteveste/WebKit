@@ -2478,7 +2478,13 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     if (isGroup) {
         auto transform = onPlane(m_transforms.combined);
         transform.scale(1 / deviceScale);
-        walk.groups->append({ outer.group, transform, outer.opacity * opacity(), { } });
+        // A captured element's own opacity, filter and clip-path are in its
+        // image (css-view-transitions-1 1.5), so in the picture the embedder
+        // saves of its group; its blend is not (it goes on its
+        // ::view-transition-group()). So a group of its own in the captured
+        // one carries them.
+        const bool ownEffects = m_exportCaptured && (opacity() < 1 || filterSteps || (m_mask && m_mask->m_clipPath));
+        walk.groups->append({ outer.group, transform, outer.opacity * (ownEffects ? 1 : opacity()), { } });
         if (blendOnGroup)
             walk.groups->last().blend = ExportedGroup::Blend::PlusLighter;
         if (m_exportCaptured) {
@@ -2488,6 +2494,8 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             captured.saveRect = m_exportSaveRect;
             captured.saveRect.scale(deviceScale);
         }
+        if (ownEffects)
+            walk.groups->append({ static_cast<unsigned>(walk.groups->size()), transform, opacity(), { } });
         if (filterSteps) {
             for (auto& step : *filterSteps) {
                 if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
@@ -2540,16 +2548,11 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
                 exported[i].unrepresented.add(Exported::Unrepresented::Clip);
         }
     }
-    // A captured element's own opacity, filter, clip-path or blend is in its
-    // picture, not on its group: not said apart yet (10.2), so said. So is
-    // one in an export's pixels (not a hole): the export's saved picture
-    // would hold it as well as its own (said on the export's entry).
+    // A captured element in an export's pixels (not a hole): the export's
+    // saved picture would hold it as well as its own (said on the export's
+    // entry).
     if (m_exportCaptured && outer.inExport && !m_exportHoleID && outer.paintRoot.capturedInPixels)
         *outer.paintRoot.capturedInPixels = true;
-    if (group && m_exportCaptured && (opacity() < 1 || filter() || m_mask || m_blendMode)) {
-        for (size_t i = first; i < exported.size(); ++i)
-            exported[i].unrepresented.add(Exported::Unrepresented::Group);
-    }
     if (group)
         foldExportGroup(exported, first, *walk.groups, group);
 }
