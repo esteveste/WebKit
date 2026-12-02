@@ -606,7 +606,6 @@ ExceptionOr<void> ViewTransition::captureOldState()
         auto transitionName = effectiveViewTransitionName(renderer, element, document()->styleScope(), isCrossDocument());
         m_namedElements.add(transitionName, capture);
     }
-    markExportCaptures(captureRenderers);
 
     for (auto& [name, capturedElement] : m_namedElements.map()) {
         if (capturedElement->oldState.intersectsViewport && capturedElement->oldImage) {
@@ -617,6 +616,10 @@ ExceptionOr<void> ViewTransition::captureOldState()
 
     for (auto& renderer : captureRenderers)
         renderer->setCapturedInViewTransition(false);
+    // After the flag: a layer captured in a transition is out of its parent's
+    // (the pseudo-elements host it), and the frame of the old state needs
+    // each in its place.
+    markExportCaptures(captureRenderers);
 
     return { };
 }
