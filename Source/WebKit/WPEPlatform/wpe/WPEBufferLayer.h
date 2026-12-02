@@ -247,9 +247,12 @@ typedef struct {
  *   into the layer's rect, stretched to it; nothing if the embedder does not
  *   have it. No frame has one yet
  * @WPE_BUFFER_LAYER_PAGE: what the page painted in its own area of the
- *   buffer, which is its one part. At most one, and only in a frame that has
- *   that area in a group (whose effects are then not in its pixels): in any
- *   other, it is below every layer, in no group. No frame has one yet
+ *   buffer, which is its one part (its rect, the area), drawn where it is in
+ *   the order. At most one, and only in a frame whose first content that
+ *   stays in that area is in a group: the area is that group's (whose effects
+ *   are then not in its pixels), and what any other group paints is in
+ *   layers of its own. In any other frame, the area is below every layer, in
+ *   no group
  *
  * The kind of a #WPEBufferLayer. Its contents are what an export or an
  * overlay is.

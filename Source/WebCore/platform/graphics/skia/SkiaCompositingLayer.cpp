@@ -573,10 +573,11 @@ bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMa
     if (m_replica)
         hasRunningAnimations |= m_replica->computeTransformsAndAnimations(m_transforms.combined, m_transforms.futureCombined, time);
 
-    m_shouldBlend = !!m_blendMode;
+    // Bruma (sdk-mirror.md 10.5): a blend its group carries is not painted.
+    m_shouldBlend = !!paintedBlendMode();
     for (auto& child : m_children) {
         hasRunningAnimations |= child->computeTransformsAndAnimations(combinedForChildren, futureCombinedForChildren, time);
-        m_shouldBlend |= !!child->m_blendMode;
+        m_shouldBlend |= !!child->paintedBlendMode();
     }
 
     // If the layer is invisible because of opacity and there's no opacity animation, the content won't
@@ -1341,7 +1342,7 @@ void SkiaCompositingLayer::paintWithMaskAndBackdrop(SkCanvas& canvas, PaintConte
 
     bool shouldClipPath = false;
     sk_sp<SkImage> maskImage;
-    if (m_mask) {
+    if (m_mask && !(m_mask->m_clipPath && m_exportsClipPath)) {
         shouldClipPath = m_mask->m_clipPath.has_value();
         if (!shouldClipPath)
             maskImage = m_mask->maskImage();
@@ -1529,7 +1530,7 @@ FloatSize SkiaCompositingLayer::filterSurfaceScale(const PaintContext& context) 
 
 void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext& context)
 {
-    auto filter = this->filter();
+    const auto filter = m_exportsFilter ? std::optional<Filter> { } : this->filter();
     if (!filter || !filter->filter) {
         paintSelfAndChildren(canvas, context);
         return;
@@ -1673,7 +1674,10 @@ void SkiaCompositingLayer::recursivePaint(SkCanvas& canvas, PaintContext& contex
     if (!isVisible())
         return;
 
-    SetForScope scopedOpacity(context.opacity, context.opacity * opacity());
+    // Bruma (sdk-mirror.md 8.4, D11's (a)): a group's opacity is the
+    // embedder's, on its picture, so is not in pixels of it the page's own
+    // area holds; nor are the blend, filter and clip-path its group carries.
+    SetForScope scopedOpacity(context.opacity, context.opacity * exportedOpacity());
 
     if (m_preserves3D)
         paintWith3DRenderingContext(canvas, context);
@@ -1928,6 +1932,33 @@ struct SkiaCompositingLayer::ExportWalk {
         bool covered { false };
     };
     Vector<HoleShown> holesShown;
+    // D11's (a) (sdk-mirror.md 10.5): the group the page's own area is in,
+    // said by the first content that stays there (0: none; the area is then
+    // below every entry, and a group's content is all apart), and where the
+    // area's entry is in the table.
+    std::optional<unsigned> pageGroup;
+    size_t pageEntry { 0 };
+    const Vector<Exported>* exported { nullptr };
+    // Whether what is painted in `group` cannot stay in the page's own area:
+    // the area is another group's, or an entry came after the area's, under
+    // which what stays would be drawn. Before any content stays there, none
+    // is apart for it.
+    bool apartFromPage(unsigned group) const
+    {
+        if (!pageGroup)
+            return false;
+        if (*pageGroup != group)
+            return true;
+        return group && exported->size() > pageEntry + 1;
+    }
+    // Whether what is painted in `group` and stays in the page is drawn
+    // where it comes in the order: the area is, or becomes, that group's,
+    // and nothing came after its entry. A hole (or a picture) before it is
+    // then under it, so what is over one needs no overlay.
+    bool inPageAtItsPlace(unsigned group) const
+    {
+        return group && (!pageGroup || (*pageGroup == group && exported->size() == pageEntry + 1));
+    }
 };
 
 void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vector<ExportedGroup>& groups, float deviceScale)
@@ -1937,6 +1968,7 @@ void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vec
     ExportWalk walk;
     walk.groups = &groups;
     walk.root = this;
+    walk.exported = &exported;
     collectExported(exported, { }, walk, deviceScale);
     for (auto& entry : exported) {
         if (entry.kind == Exported::Kind::Contents)
@@ -1996,12 +2028,14 @@ bool SkiaCompositingLayer::appliesGroupEffect() const
 // no pixel there, and an overlay would store it twice.
 bool SkiaCompositingLayer::exportsOwnContentAlone(const ExportAncestry& ancestry, const ExportWalk& walk) const
 {
-    // In an opacity group (sdk-mirror.md 8.4, D11's slots), whatever it
-    // paints: the page's own area is in none, so nothing of the group can
-    // stay there. The group's own layer is one too: its opacity is the
-    // group's, so it does not make its content one picture apart.
-    const bool inGroup = ancestry.group;
-    if ((!walk.afterHole && !inGroup) || m_preserves3D || m_exportID || m_exportHoleID || ancestry.inExport || ancestry.hidden || hidesSubtree() || (m_isExportGroup ? appliesUnexportedGroupEffect() : isGroup()))
+    // In an opacity group the page's own area is not in (sdk-mirror.md 8.4,
+    // D11), whatever it paints: nothing of the group can stay there. The
+    // group's own layer is one too: its opacity is the group's, so it does
+    // not make its content one picture apart. In the area's group, while its
+    // entry is the last, what stays is drawn after the holes before it.
+    const bool inGroup = walk.apartFromPage(ancestry.group);
+    const bool afterHole = walk.afterHole && !walk.inPageAtItsPlace(ancestry.group);
+    if ((!afterHole && !inGroup) || m_preserves3D || m_exportID || m_exportHoleID || ancestry.inExport || ancestry.hidden || hidesSubtree() || (m_isExportGroup ? appliesUnexportedGroupEffect() : isGroup()))
         return false;
     if (!hasExportInSubtree() && !hasBackdropReachingOut())
         return false;
@@ -2527,6 +2561,10 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
         ancestry.group = group;
         ancestry.opacity = 1;
     }
+    if (const bool clipOnGroup = ancestry.clipOnGroup == this; m_exportsClipPath != clipOnGroup) {
+        m_exportsClipPath = clipOnGroup;
+        damageWholeLayer();
+    }
     // What is in it blends with its picture, or the screen's.
     ancestry.blendIsolated = isGroup || isRoot;
     if (m_preserves3D && (ancestry.inExport ? m_exportSplits3D : walk.afterHole || hasExportInSubtree()))
@@ -2708,8 +2746,9 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     // exported whole; its layers are candidates in turn, until that backdrop
     // is its overlay's own (what is behind an overlay is on the screen).
     const bool marked = m_exportID && !ancestry.inExport;
-    // In an opacity group, anywhere: nothing of it stays in the page.
-    const bool canBeOverlay = (walk.afterHole || ancestry.group) && !ancestry.inExport && !ancestry.hidden && !m_exportID && !m_exportHoleID;
+    // In an opacity group the page's own area is not in, anywhere: nothing
+    // of it stays in the page.
+    const bool canBeOverlay = ((walk.afterHole && !walk.inPageAtItsPlace(ancestry.group)) || walk.apartFromPage(ancestry.group)) && !ancestry.inExport && !ancestry.hidden && !m_exportID && !m_exportHoleID;
     bool automatic = false;
     // Before every hole, a group's input alone stays the page's: nothing is
     // in front of it there.
@@ -2732,6 +2771,22 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             hole.covered |= hole.rect.intersects(onPage);
     }
     const bool isPaintRoot = marked || automatic || ancestry.isPlane;
+    // D11's (a): the first content that stays in the page says which group
+    // the page's own area is in, and, in one, where it is in the order: an
+    // entry of its own, its pixels painted without the group's effects
+    // (which are the embedder's, on the group's picture). Under a captured
+    // root this keeps the page's buffer its size for the transition.
+    if (!walk.pageGroup && !isPaintRoot && !ancestry.inExport && !ancestry.hidden && !ancestry.transparent && !m_exportHoleID && hasVisiblePaintableContent() && isVisible()) {
+        walk.pageGroup = ancestry.group;
+        if (ancestry.group) {
+            walk.pageEntry = exported.size();
+            Exported page;
+            page.kind = Exported::Kind::Page;
+            page.id = uint64_t(3) << 62;
+            page.group = ancestry.group;
+            exported.append(WTF::move(page));
+        }
+    }
     m_ownContentApart = automatic && flatOwnContent;
     if (!isPaintRoot && !ancestry.inExport && m_transforms.inExport) {
         if (ownContentWasApart) {
@@ -3080,7 +3135,7 @@ void SkiaCompositingLayer::placeInExport(TransformationMatrix anchored, bool isR
     // Bruma (sdk-mirror.md 8.4): in an export's pixels, no group (the walk
     // that made it one does not come here), so its opacity repaints them.
     if (!isRoot)
-        m_isExportGroup = m_exportsFilter = m_exportsBlend = false;
+        m_isExportGroup = m_exportsFilter = m_exportsBlend = m_exportsClipPath = false;
     if (m_transforms.inExport != self) {
         m_transforms.inExport = self;
         damageWholeLayer();
@@ -3346,7 +3401,7 @@ void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data,
 
 void SkiaCompositingLayer::paintWithOpacity(SkCanvas& canvas, PaintContext& context)
 {
-    if (opacity() == 1) {
+    if (exportedOpacity() == 1) {
         paintWithReplica(canvas, context);
         return;
     }
@@ -3399,7 +3454,7 @@ void SkiaCompositingLayer::paintWithOpacity(SkCanvas& canvas, PaintContext& cont
     // where it would meet only the transparent surface.
     SkPaint layerPaint;
     layerPaint.setAlphaf(context.opacity);
-    if (auto blendMode = context.blendMode ? context.blendMode : m_blendMode)
+    if (auto blendMode = context.blendMode ? context.blendMode : paintedBlendMode())
         layerPaint.setBlendMode(*blendMode);
     for (const auto& rect : overlapRects) {
         SkAutoCanvasRestore autoRestore(&canvas, true);
@@ -3429,7 +3484,7 @@ void SkiaCompositingLayer::paintWithBlendMode(SkCanvas& canvas, PaintContext& co
 #endif
 
     // One its opacity group composites with is not applied again.
-    auto blendMode = context.blendComposited == this ? std::nullopt : m_blendMode;
+    auto blendMode = context.blendComposited == this ? std::nullopt : paintedBlendMode();
     if (!blendMode && m_shouldBlend)
         blendMode = SkBlendMode::kSrcOver;
     SetForScope scopedBlendMode(context.blendMode, context.blendMode ? context.blendMode : blendMode);

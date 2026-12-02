@@ -154,8 +154,10 @@ public:
     // local space times the device scale; every rect of it is in that space.
     struct Exported {
         // Picture: a place for a picture the embedder saved (sdk-mirror.md
-        // 10.3), placed as a hole is; its id is the picture's save.
-        enum class Kind : uint8_t { Contents, Hole, Picture };
+        // 10.3), placed as a hole is; its id is the picture's save. Page: the
+        // page's own area of the buffer, where it is in the order, in the
+        // group it is in (10.5, D11's (a)); no layer's.
+        enum class Kind : uint8_t { Contents, Hole, Picture, Page };
         // What applies to it that the table cannot say (the embedder reports
         // it; a check fails on it).
         enum class Unrepresented : uint32_t {
@@ -380,6 +382,8 @@ private:
     // The opacity the table gives it: none of a group's, which is the
     // group's (the embedder applies it to the group's picture).
     float exportedOpacity() const { return m_isExportGroup ? 1 : opacity(); }
+    // The blend mode it is painted with: none its group carries.
+    std::optional<SkBlendMode> paintedBlendMode() const { return m_exportsBlend ? std::nullopt : m_blendMode; }
     // Its filter as steps the embedder runs (the running animation's while
     // one runs), or none: none, or one with a step it cannot run.
     std::optional<Vector<SkiaCompositingLayerFilters::Step>> exportedFilterSteps() const;
@@ -664,6 +668,9 @@ private:
     bool m_exportsFilter { false };
     // Bruma (sdk-mirror.md 10.5, D12): its group carries its blend mode.
     bool m_exportsBlend { false };
+    // Bruma (sdk-mirror.md 8.4, D5): its group carries its clip-path, after
+    // its filter.
+    bool m_exportsClipPath { false };
     std::optional<Vector<SkiaCompositingLayerFilters::Step>> m_filterSteps;
     uint64_t m_autoExportID { 0 }; // Bruma (webkit-layers step 4): its id as an overlay, kept once given
     bool m_autoExported { false }; // exported as an overlay by this paint's table

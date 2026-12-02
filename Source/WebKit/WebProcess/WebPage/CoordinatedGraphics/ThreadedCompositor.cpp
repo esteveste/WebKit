@@ -690,6 +690,8 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
             entry.kind = ExportedLayerKind::Hole;
         else if (layer.kind == SkiaCompositingLayer::Exported::Kind::Picture)
             entry.kind = ExportedLayerKind::Picture;
+        else if (layer.kind == SkiaCompositingLayer::Exported::Kind::Page)
+            entry.kind = ExportedLayerKind::Page;
         else
             entry.kind = layer.overlay ? ExportedLayerKind::Overlay : ExportedLayerKind::Export;
         entry.isHidden = layer.hidden;
@@ -997,6 +999,12 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
             }
             else if (!part.isImage)
                 planned.entry.parts.append({ slot, rect, part.turned ? 1u : 0u });
+        }
+        // The page's own area (sdk-mirror.md 10.5, D11's (a)): its one part,
+        // in no slot.
+        if (planned.entry.kind == ExportedLayerKind::Page) {
+            planned.entry.rect = FloatRect({ }, size);
+            planned.entry.parts.append({ IntRect({ }, size), IntRect({ }, size), 0 });
         }
         if (planned.imageShared && planned.entry.image) {
             if (auto part = imageParts.getOptional(planned.image->uniqueID()))
