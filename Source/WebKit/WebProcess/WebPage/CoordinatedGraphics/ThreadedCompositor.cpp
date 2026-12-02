@@ -671,6 +671,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         for (const auto& step : group.filters)
             out.filters.append({ step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur ? ExportedLayerFilterKind::Blur : ExportedLayerFilterKind::Matrix, step.values });
         out.innerClip = exportedClip(group.innerClip.rect, group.innerClip.paths);
+        out.blend = group.blend == SkiaCompositingLayer::ExportedGroup::Blend::PlusLighter ? ExportedLayerBlend::PlusLighter : ExportedLayerBlend::Normal;
         return out;
     });
 

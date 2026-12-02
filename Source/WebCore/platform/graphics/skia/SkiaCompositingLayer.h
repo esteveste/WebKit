@@ -285,6 +285,11 @@ public:
         Vector<SkiaCompositingLayerFilters::Step> filters;
         // Its element's own clip-path, in its pixels: after its filter (D5).
         Exported::Clip innerClip;
+        // How its picture goes with what is behind it in the group it is in
+        // (on the screen, in none): its element's mix-blend-mode, applied
+        // last. plus-lighter alone (sdk-mirror.md 10.5, D12).
+        enum class Blend : uint8_t { Normal, PlusLighter };
+        Blend blend { Blend::Normal };
     };
     // The layer table of this tree, in paint order, and its groups,
     // computing the tree's transforms first (the next paint() computes them
@@ -348,7 +353,10 @@ private:
     bool hasExportBoundaryInSubtree(bool contained) const;
     bool takesInputInSubtree() const;
     bool exportsOwnContentAlone(const ExportAncestry&, const ExportWalk&) const;
-    bool isExportGroup(const ExportAncestry&) const;
+    bool isExportGroup(const ExportAncestry&, bool isRoot) const;
+    // Bruma (sdk-mirror.md 10.5, D12): the one blend mode a group carries.
+    bool blendsPlusLighter() const { return m_blendMode == SkBlendMode::kPlus; }
+    bool isolatesPlusLighter() const;
     static void foldExportGroup(Vector<Exported>&, size_t first, Vector<ExportedGroup>&, unsigned group);
     // The opacity the table gives it: none of a group's, which is the
     // group's (the embedder applies it to the group's picture).
@@ -632,6 +640,8 @@ private:
     // Bruma (sdk-mirror.md 8.4, rule 1): its group carries its filter, so
     // what is in it is painted without it.
     bool m_exportsFilter { false };
+    // Bruma (sdk-mirror.md 10.5, D12): its group carries its blend mode.
+    bool m_exportsBlend { false };
     std::optional<Vector<SkiaCompositingLayerFilters::Step>> m_filterSteps;
     uint64_t m_autoExportID { 0 }; // Bruma (webkit-layers step 4): its id as an overlay, kept once given
     bool m_autoExported { false }; // exported as an overlay by this paint's table

@@ -390,8 +390,7 @@ typedef struct {
  * WPEBufferLayerBlend:
  * @WPE_BUFFER_LAYER_BLEND_NORMAL: over it
  * @WPE_BUFFER_LAYER_BLEND_PLUS_LIGHTER: the two added, premultiplied, colour
- *   and alpha, each 1 at most (mix-blend-mode: plus-lighter). No group has it
- *   yet
+ *   and alpha, each 1 at most (mix-blend-mode: plus-lighter)
  *
  * How the picture of a #WPEBufferLayerGroup goes with what is behind it in
  * the group it is in (on the screen, for one in none).
@@ -438,8 +437,11 @@ typedef enum {
  * makes one with an opacity on two or more layers that draw something, or
  * with a filter whose steps the table can say (blurs and colour matrices).
  * Its element's own clip-path is its @inner_clip, not its layers' (it clips
- * after the filter); no group has another clip, a backdrop, a blend or a
- * capture yet.
+ * after the filter). An element with mix-blend-mode: plus-lighter makes one
+ * (@blend) where what it blends with is a group or the screen, and it holds
+ * a layer or is in a group; the element it blends in makes one too (it
+ * isolates it), unless it is the page's root. No group has another clip, a
+ * backdrop or a capture yet.
  *
  * The picture saved is the one before any of that, without @backdrop. What
  * the element has of its own that a capture holds (its opacity, filter,
