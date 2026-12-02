@@ -3269,13 +3269,20 @@ void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data,
 
     auto filter = this->filter();
 
+    // Where layers overlap inside an opacity group, a layer that clips its
+    // children is not one rect: what it holds is painted layer by layer in
+    // the group's non-overlapping parts, so the group sees through its clip
+    // (its own content counts, and its children within the clip). A mask or
+    // a filter paints its subtree through a surface of its own: one rect.
+    const bool seesThroughClip = m_masksToBounds && data.mode == ComputeOverlapRegionMode::Intersection && !m_mask && !filter;
+
     FloatRect localBoundingRect;
-    if (m_masksToBounds || m_mask || filter || (ownContentVisible && (m_backingStore || m_backdrop.filter)))
+    if ((m_masksToBounds && !seesThroughClip) || m_mask || filter || (ownContentVisible && (m_backingStore || m_backdrop.filter)))
         localBoundingRect = m_rect;
     else if (ownContentVisible && paintsContentsRect())
         localBoundingRect = m_contentsRect;
 
-    if (!ownSegment && !m_masksToBounds)
+    if (!ownSegment && (!m_masksToBounds || seesThroughClip))
         localBoundingRect = { };
     // Its clip stays while what is in it scrolls, as paintSelfAndChildren() has it.
     if (m_masksToBounds)
@@ -3305,7 +3312,13 @@ void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data,
         computeOverlapRegions(data, newReplicaTransform, IncludesReplica::No, includesFilterOutsets);
     }
 
-    if (!m_masksToBounds && data.mode != ComputeOverlapRegionMode::Mask) {
+    if ((!m_masksToBounds || seesThroughClip) && data.mode != ComputeOverlapRegionMode::Mask) {
+        std::optional<SetForScope<IntRect>> clipped;
+        if (seesThroughClip) {
+            FloatRect clip = m_rect;
+            clip.moveBy(m_boundsOrigin);
+            clipped.emplace(data.clipBounds, intersection(data.clipBounds, projectedBoundingBox(transform, clip, data.clipBounds)));
+        }
         for (auto& child : m_children) {
             // Bruma (webkit-layers step 4): not what is painted apart.
             if (child->m_preserves3D ? child->m_exportSplits3D : child->m_paintedApart)
