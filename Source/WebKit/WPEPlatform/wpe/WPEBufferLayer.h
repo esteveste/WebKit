@@ -436,9 +436,10 @@ typedef enum {
  * @filters, the clips and @opacity to that, in this order, and blends it. A
  * group's layers come one after the other. An element outside every export
  * makes one with an opacity on two or more layers that draw something, or
- * with a filter whose steps the table can say (blurs and colour matrices):
- * no group has clips, a backdrop, a blend or a capture yet, and its layers
- * have all their clips.
+ * with a filter whose steps the table can say (blurs and colour matrices).
+ * Its element's own clip-path is its @inner_clip, not its layers' (it clips
+ * after the filter); no group has another clip, a backdrop, a blend or a
+ * capture yet.
  *
  * The picture saved is the one before any of that, without @backdrop. What
  * the element has of its own that a capture holds (its opacity, filter,

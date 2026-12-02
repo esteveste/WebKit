@@ -1787,6 +1787,8 @@ struct SkiaCompositingLayer::ExportAncestry {
     bool hidden { false }; // in a flat layer whose hidden back face is turned away
     bool transparent { false }; // in a layer too transparent to be painted (isVisible())
     SkiaCompositingLayer* inExport { nullptr };
+    // The group whose own clip-path is the group's, not its entries'.
+    const SkiaCompositingLayer* clipOnGroup { nullptr };
     // Step 4: it is a plane (or a layer that preserves 3D) of a 3D rendering
     // context that is split in its export: a paint root.
     bool isPlane { false };
@@ -2311,10 +2313,13 @@ SkiaCompositingLayer::ExportAncestry SkiaCompositingLayer::exportAncestryWithSel
     auto& clips = moved ? own.innerClips : own.clips;
     auto& clipPaths = moved ? own.innerClipPaths : own.clipPaths;
     if (m_mask && m_mask->m_clipPath) {
-        if (auto rect = roundedRectOfPath(*m_mask->m_clipPath, m_mask->m_clipShape))
-            clips.append({ *rect, m_mask->m_transforms.combined });
-        else
-            clipPaths.append({ *m_mask->m_clipPath, m_mask->m_transforms.combined });
+        // A group's is the group's (sdk-mirror.md 8.4): after its filter.
+        if (ancestry.clipOnGroup != this) {
+            if (auto rect = roundedRectOfPath(*m_mask->m_clipPath, m_mask->m_clipShape))
+                clips.append({ *rect, m_mask->m_transforms.combined });
+            else
+                clipPaths.append({ *m_mask->m_clipPath, m_mask->m_transforms.combined });
+        }
     } else if (m_mask)
         own.masked = true;
     // A filter its group carries is not in its pixels, nor in what is in it.
@@ -2386,7 +2391,8 @@ void SkiaCompositingLayer::foldExportGroup(Vector<Exported>& exported, size_t fi
         if (isIn(entry.group) && !entry.hidden && (entry.kind == Exported::Kind::Hole || !entry.parts.isEmpty() || entry.backdrop || entry.fixedImage))
             ++drawing;
     }
-    if (drawing >= 2 || !groups[group - 1].filters.isEmpty())
+    const auto& kept = groups[group - 1];
+    if (drawing >= 2 || !kept.filters.isEmpty() || kept.innerClip.rect || !kept.innerClip.paths.isEmpty())
         return;
     const auto folded = groups[group - 1];
     // Its groups are after it, so the indices past it go down by one.
@@ -2436,6 +2442,26 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             }
             walk.groups->last().filters = WTF::move(*filterSteps);
         }
+        // Its own clip-path clips its picture, after its filter (D5): in its
+        // pixels, on the group. One the table cannot say there (under a
+        // projection) stays on its entries, said if it matters (below).
+        if (m_mask && m_mask->m_clipPath) {
+            Exported inGroup;
+            if (auto inverse = transform.inverse(); inverse && !isEdgeOn(transform)) {
+                inGroup.toPixels = *inverse;
+                ExportClips clips;
+                ExportClipPaths clipPaths;
+                if (auto rect = roundedRectOfPath(*m_mask->m_clipPath, m_mask->m_clipShape))
+                    clips.append({ *rect, m_mask->m_transforms.combined });
+                else
+                    clipPaths.append({ *m_mask->m_clipPath, m_mask->m_transforms.combined });
+                resolveExportedClips(inGroup, clips, clipPaths, nullptr, walk.groups->last().innerClip);
+                if (!inGroup.unrepresented.contains(Exported::Unrepresented::Clip))
+                    ancestry.clipOnGroup = this;
+                else
+                    walk.groups->last().innerClip = { };
+            }
+        }
         group = walk.groups->size();
         ancestry.group = group;
         ancestry.opacity = 1;
@@ -2449,10 +2475,10 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
             child->collectExported(exported, forChildren, walk, deviceScale);
     } else
         collectExportedLayer(exported, ancestry, walk, deviceScale, ExportSelfOnly::No);
-    // Its own clip-path clips after its filter, but is on its entries, before
-    // it: the same for colour matrices, not for a blur, which would spread
-    // past it. Said until a group carries its clips.
-    if (group && m_mask && m_mask->m_clipPath) {
+    // Its own clip-path clips after its filter: on its entries, before it,
+    // the same for colour matrices, not for a blur, which would spread past
+    // it. Said where the group could not carry it.
+    if (group && m_mask && m_mask->m_clipPath && ancestry.clipOnGroup != this) {
         const auto& filters = (*walk.groups)[group - 1].filters;
         if (filters.containsIf([](const auto& step) { return step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur; })) {
             for (size_t i = first; i < exported.size(); ++i)

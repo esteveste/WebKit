@@ -283,6 +283,8 @@ public:
         // Bruma (sdk-mirror.md 8.4, rule 1): its filter, in its pixels, which
         // the embedder runs on its picture before its opacity.
         Vector<SkiaCompositingLayerFilters::Step> filters;
+        // Its element's own clip-path, in its pixels: after its filter (D5).
+        Exported::Clip innerClip;
     };
     // The layer table of this tree, in paint order, and its groups,
     // computing the tree's transforms first (the next paint() computes them
