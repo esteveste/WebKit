@@ -144,7 +144,8 @@ private:
 
     enum class ShadowStyle : uint8_t { Outset, Inset };
     sk_sp<SkImageFilter> createDropShadowFilterIfNeeded(ShadowStyle) const;
-    bool drawOutsetShadow(SkPaint&, Function<void(const SkPaint&)>&&);
+    bool drawOutsetShadow(SkPaint&, Function<void(const SkPaint&)>&&, const SkRRect* shape = nullptr);
+    bool drawOutsetShadowOfShape(const SkRRect&, const SkPaint&);
 
     void pushSkiaState();
     void popSkiaState();

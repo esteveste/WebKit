@@ -47,8 +47,10 @@
 #include <cmath>
 #include <ranges>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkBlurTypes.h>
 #include <skia/core/SkColorFilter.h>
 #include <skia/core/SkImage.h>
+#include <skia/core/SkMaskFilter.h>
 #include <skia/core/SkPathBuilder.h>
 #include <skia/core/SkPathEffect.h>
 #include <skia/core/SkPathTypes.h>
@@ -374,9 +376,25 @@ void GraphicsContextSkia::drawSkiaPath(const SkPath& path, SkPaint& paint)
 {
     bool inExtraTransparencyLayer = false;
     if (hasDropShadow()) {
+        // A path that is a rect, an oval or a rounded rect (a border shape
+        // whose radii a rounded rect cannot take is not).
+        SkRRect shape;
+        SkRect rect;
+        bool isShape = false;
+        if (!path.isInverseFillType()) {
+            if (path.isRRect(&shape))
+                isShape = true;
+            else if (path.isOval(&rect)) {
+                shape = SkRRect::MakeOval(rect);
+                isShape = true;
+            } else if (path.isRect(&rect)) {
+                shape = SkRRect::MakeRect(rect);
+                isShape = true;
+            }
+        }
         inExtraTransparencyLayer = drawOutsetShadow(paint, [&](const SkPaint& paint) {
             m_canvas.drawPath(path, paint);
-        });
+        }, isShape ? &shape : nullptr);
     }
     m_canvas.drawPath(path, paint);
     if (inExtraTransparencyLayer)
@@ -529,15 +547,44 @@ sk_sp<SkImageFilter> GraphicsContextSkia::createDropShadowFilterIfNeeded(ShadowS
     return nullptr;
 }
 
-bool GraphicsContextSkia::drawOutsetShadow(SkPaint& paint, Function<void(const SkPaint&)>&& drawFunction)
+// The outset shadow of a rect or a rounded rect, drawn as the shape moved by
+// the shadow's offset, in its colour, through a blur mask filter: what an
+// image filter's drop shadow makes of it, without the offscreen layer of the
+// whole shape and its Gaussian passes, whose cost grows with the shape. On the
+// GPU Skia draws a blurred rounded rect from a small blurred corner, cached
+// and stretched (GrBlurUtils::MakeRRectBlur). Chromium draws its shadows so
+// (cc::DrawLooper). Only for a plain fill whose shadow follows the CTM: false
+// leaves the shadow to the image filter.
+bool GraphicsContextSkia::drawOutsetShadowOfShape(const SkRRect& shape, const SkPaint& paint)
 {
-    auto shadow = createDropShadowFilterIfNeeded(ShadowStyle::Outset);
-    if (!shadow)
+    if (!hasDropShadow() || state().shadowsIgnoreTransforms())
+        return false;
+    if (paint.getStyle() != SkPaint::kFill_Style || paint.getShader() || paint.getImageFilter() || paint.getColorFilter() || paint.getMaskFilter() || paint.getPathEffect())
+        return false;
+    auto shadow = dropShadow();
+    if (!shadow || !shadow->color.isVisible() || (!shadow->offset.width() && !shadow->offset.height() && !shadow->radius))
         return false;
 
-    paint.setImageFilter(shadow);
-    drawFunction(paint);
-    paint.setImageFilter(nullptr);
+    // The drop shadow is the source's alpha in the shadow's colour.
+    SkPaint shadowPaint(paint);
+    shadowPaint.setColor(SkColor(shadow->color.colorWithAlphaMultipliedBy(paint.getAlphaf())));
+    if (shadow->radius > 0)
+        shadowPaint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, shadow->radius / 2.0));
+    m_canvas.drawRRect(shape.makeOffset(shadow->offset.width(), shadow->offset.height()), shadowPaint);
+    return true;
+}
+
+bool GraphicsContextSkia::drawOutsetShadow(SkPaint& paint, Function<void(const SkPaint&)>&& drawFunction, const SkRRect* shape)
+{
+    if (!shape || !drawOutsetShadowOfShape(*shape, paint)) {
+        auto shadow = createDropShadowFilterIfNeeded(ShadowStyle::Outset);
+        if (!shadow)
+            return false;
+
+        paint.setImageFilter(shadow);
+        drawFunction(paint);
+        paint.setImageFilter(nullptr);
+    }
 
     auto reversed = m_skiaStateStack | std::views::reverse;
     auto it = std::ranges::find(reversed, true, &SkiaState::isLayer);
@@ -600,9 +647,10 @@ void GraphicsContextSkia::drawSkiaRect(const SkRect& boundaries, SkPaint& paint)
 {
     bool inExtraTransparencyLayer = false;
     if (hasDropShadow()) {
+        auto shape = SkRRect::MakeRect(boundaries);
         inExtraTransparencyLayer = drawOutsetShadow(paint, [&](const SkPaint& paint) {
             m_canvas.drawRect(boundaries, paint);
-        });
+        }, &shape);
     }
     m_canvas.drawRect(boundaries, paint);
     if (inExtraTransparencyLayer)
@@ -1044,9 +1092,10 @@ void GraphicsContextSkia::fillRoundedRectImpl(const FloatRoundedRect& rect, cons
     paint.setColor(SkColor(color));
     bool inExtraTransparencyLayer = false;
     if (hasDropShadow()) {
+        SkRRect shape = rect;
         inExtraTransparencyLayer = drawOutsetShadow(paint, [&](const SkPaint& paint) {
             m_canvas.drawRRect(rect, paint);
-        });
+        }, &shape);
     }
     m_canvas.drawRRect(rect, paint);
     if (inExtraTransparencyLayer)
