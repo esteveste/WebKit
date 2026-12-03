@@ -3009,6 +3009,8 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     }
     if (m_exportFixedUnhandled && !ownHidden)
         entry.unrepresented.add(Unrepresented::Fixed);
+    if (m_exportApart && !ownHidden)
+        entry.unrepresented.add(Unrepresented::Apart);
     if (segments.broken || capturedInPixels)
         entry.unrepresented.add(Unrepresented::Group);
     if (segments.backdropBroken)

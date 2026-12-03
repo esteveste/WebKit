@@ -436,6 +436,16 @@ void CoordinatedPlatformLayer::setExportFixedImage(const std::optional<FloatRect
     notifyCompositionRequired();
 }
 
+void CoordinatedPlatformLayer::setExportApart(bool apart)
+{
+    assertIsHeld(m_lock);
+    if (m_exportApart == apart)
+        return;
+    m_exportApart = apart;
+    m_pendingChanges.add(Change::ExportID);
+    notifyCompositionRequired();
+}
+
 void CoordinatedPlatformLayer::setExportHoleRect(const std::optional<FloatRect>& rect, const std::optional<FloatRect>& box)
 {
     assertIsMainThread();
@@ -1434,6 +1444,7 @@ void CoordinatedPlatformLayer::flushCompositingStateOnSkiaTarget(const OptionSet
             layer.setExportBox(m_exportBoxRect);
             layer.setExportCapture(m_exportCaptured, m_exportSave, m_exportSaveRect, m_exportHoleIsPicture);
             layer.setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, m_exportFixedImageFiltered, m_exportFixedImageExact, m_exportFixedUnhandled);
+            layer.setExportApart(m_exportApart);
             layer.setExportInput(m_eventRegion.region().rects());
             m_pendingChanges.remove(Change::ExportID);
         }

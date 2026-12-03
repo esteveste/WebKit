@@ -116,6 +116,8 @@ public:
         m_exportFixedImageFiltered = filtered;
         m_exportFixedUnhandled = unhandled;
     }
+    // #156: on an export, a part of it painted apart from it.
+    void setExportApart(bool apart) { m_exportApart = apart; }
     // Step 2: a place for content the embedder draws (a window): where the
     // content goes, and its clip, in layer coordinates (0: not a hole); step
     // 3: the size its layout asks of the content, and the content's natural
@@ -171,6 +173,7 @@ public:
             Blend = 1 << 8, // its own or an ancestor's blend mode
             Reflection = 1 << 9, // an ancestor's reflection (for a hole, its own too)
             Group = 1 << 10, // a group effect on an export split between entries
+            Apart = 1 << 11, // a part of an export painted apart from it, where its stacking context is (#156)
         };
         // A clip in an entry's pixels: the intersection of a rounded rect and
         // of paths, each with its fill type (an empty one clips it all away).
@@ -693,6 +696,7 @@ private:
     sk_sp<SkImage> m_exportFixedImageFiltered; // Bruma (#90)
     std::optional<FloatRect> m_exportFixedImageExact;
     bool m_exportFixedUnhandled { false };
+    bool m_exportApart { false }; // Bruma (#156)
     bool m_exportFixedImageExported { false }; // this paint's table carries it: not in the export's pixels
     bool m_exportStartsGlass { false }; // its backdrop-filter starts a segment of its export
     FloatRect m_exportHoleContents;

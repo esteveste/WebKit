@@ -80,6 +80,11 @@ G_BEGIN_DECLS
  *   picture that no #WPEBufferLayerGroup holds whole. Today only an export
  *   split between layers under one (an opacity, a filter, a mask, a blend
  *   mode, a reflection)
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_APART: a part of an export that the page
+ *   paints apart from it, where its stacking context is, so neither its
+ *   pixels nor its entries hold it and moving it on its own leaves the part
+ *   behind: in an export that is no stacking context, a positioned
+ *   descendant with z-index: auto or a hole with a z-index of its own
  *
  * What applies to a #WPEBufferLayer that its fields cannot say.
  */
@@ -93,7 +98,8 @@ typedef enum {
     WPE_BUFFER_LAYER_UNREPRESENTED_FIXED = 1 << 7,
     WPE_BUFFER_LAYER_UNREPRESENTED_BLEND = 1 << 8,
     WPE_BUFFER_LAYER_UNREPRESENTED_REFLECTION = 1 << 9,
-    WPE_BUFFER_LAYER_UNREPRESENTED_GROUP = 1 << 10
+    WPE_BUFFER_LAYER_UNREPRESENTED_GROUP = 1 << 10,
+    WPE_BUFFER_LAYER_UNREPRESENTED_APART = 1 << 11
 } WPEBufferLayerUnrepresented;
 
 /**

@@ -79,6 +79,7 @@
 #include "RenderInline.h"
 #include "RenderIterator.h"
 #include "RenderLayerCompositor.h"
+#include "RenderLayerExportMark.h"
 #include "RenderLayerInlines.h"
 #include "RenderLayerScrollableArea.h"
 #include "RenderLayoutState.h"
@@ -5627,7 +5628,8 @@ bool RenderBox::requiresLayer() const
 #if ENABLE(SPATIAL_PORTAL)
         || style().spatial() == SpatialType::Portal
 #endif
-        || hasRunningAcceleratedAnimations();
+        || hasRunningAcceleratedAnimations()
+        || isExportMarked(*this);
 }
 
 void RenderBox::updateFloatPainterAfterSelfPaintingLayerChange()

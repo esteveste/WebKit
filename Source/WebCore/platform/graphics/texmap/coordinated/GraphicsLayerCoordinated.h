@@ -77,6 +77,9 @@ public:
     bool hasExportFixedImage() const { return !!m_exportFixedImagePaint; }
     // Step 5: on an export, a fixed background in it painted with its pixels.
     void setExportFixedUnhandled(bool);
+    // #156: on an export, a part of it painted apart from it (where its
+    // stacking context is), which moving it on its own leaves behind.
+    void setExportApart(bool);
 
 private:
     bool isGraphicsLayerCoordinated() const override { return true; }
@@ -255,6 +258,7 @@ private:
     RefPtr<NativeImage> m_exportFixedImageFiltered; // Bruma (#90)
     std::optional<FloatRect> m_exportFixedImageExact;
     bool m_exportFixedUnhandled { false };
+    bool m_exportApart { false }; // Bruma (#156)
     EnumSet<Change> m_pendingChanges;
     bool m_hasDescendantsWithPendingChanges { false };
     bool m_hasDescendantsWithPendingTilesCreation { false };

@@ -112,6 +112,7 @@
 #include "RenderIterator.h"
 #include "RenderLayerBacking.h"
 #include "RenderLayerCompositor.h"
+#include "RenderLayerExportMark.h"
 #include "RenderLayerFilters.h"
 #include "RenderLayerInlines.h"
 #include "RenderLayerModelObjectInlines.h"
@@ -638,7 +639,8 @@ bool RenderLayer::shouldBeNormalFlowOnly() const
         || renderer().isRenderEmbeddedObject()
         || renderer().isRenderIFrame()
         || (renderer().style().specifiesColumns() && !isRenderViewLayer())
-        || renderer().isRenderFragmentedFlow();
+        || renderer().isRenderFragmentedFlow()
+        || isExportMarked(renderer());
 }
 
 bool RenderLayer::shouldBeCSSStackingContext() const

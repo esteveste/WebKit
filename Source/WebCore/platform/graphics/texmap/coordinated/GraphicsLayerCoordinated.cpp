@@ -363,6 +363,14 @@ void GraphicsLayerCoordinated::setExportFixedUnhandled(bool unhandled)
     noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
 }
 
+void GraphicsLayerCoordinated::setExportApart(bool apart)
+{
+    if (m_exportApart == apart)
+        return;
+    m_exportApart = apart;
+    noteLayerPropertyChanged(Change::Export, ScheduleFlush::Yes);
+}
+
 // Bruma (webkit-layers E1-H): where the first hole that shows covers this
 // export, in its coordinates, for its tiles to be laid out around it. The
 // embedder is given the export's parts, cut on the compositing thread
@@ -1288,6 +1296,7 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
         m_platformLayer->setExportCapture(m_exportCaptured, m_exportSave, m_exportSaveRect, m_exportHoleIsPicture);
         PlatformImagePtr filtered = m_exportFixedImageFiltered ? m_exportFixedImageFiltered->platformImage() : PlatformImagePtr { };
         m_platformLayer->setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, WTF::move(filtered), m_exportFixedImageExact, m_exportFixedUnhandled);
+        m_platformLayer->setExportApart(m_exportApart);
     }
 
     if (m_pendingChanges.contains(Change::BlendMode))

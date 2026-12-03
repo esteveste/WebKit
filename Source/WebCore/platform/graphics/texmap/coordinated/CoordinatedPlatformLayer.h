@@ -162,6 +162,7 @@ public:
     // Step 5: a fixed background image the table carries, and (on an export)
     // whether one in it is painted with its pixels.
     void setExportFixedImage(const std::optional<FloatRect>& paint, const FloatRect& tile, const FloatRoundedRect& clip, PlatformImagePtr&& filtered, const std::optional<FloatRect>& exact, bool unhandled) WTF_REQUIRES_LOCK(m_lock);
+    void setExportApart(bool) WTF_REQUIRES_LOCK(m_lock); // Bruma (#156)
     void setBlendMode(BlendMode) WTF_REQUIRES_LOCK(m_lock);
 
     void setContentsVisible(bool) WTF_REQUIRES_LOCK(m_lock);
@@ -339,6 +340,7 @@ private:
     PlatformImagePtr m_exportFixedImageFiltered WTF_GUARDED_BY_LOCK(m_lock); // Bruma (#90)
     std::optional<FloatRect> m_exportFixedImageExact WTF_GUARDED_BY_LOCK(m_lock);
     bool m_exportFixedUnhandled WTF_GUARDED_BY_LOCK(m_lock) { false };
+    bool m_exportApart WTF_GUARDED_BY_LOCK(m_lock) { false }; // Bruma (#156)
     BlendMode m_blendMode WTF_GUARDED_BY_LOCK(m_lock) { BlendMode::Normal };
     bool m_contentsVisible WTF_GUARDED_BY_LOCK(m_lock) { true };
     bool m_contentsOpaque WTF_GUARDED_BY_LOCK(m_lock) { false };
