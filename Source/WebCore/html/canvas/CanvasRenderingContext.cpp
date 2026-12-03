@@ -113,6 +113,12 @@ RefPtr<GraphicsLayerContentsDisplayDelegate> CanvasRenderingContext::layerConten
 void CanvasRenderingContext::setContentsToLayer(GraphicsLayer& layer)
 {
     layer.setContentsDisplayDelegate(layerContentsDisplayDelegate(), GraphicsLayer::ContentsLayerPurpose::Canvas);
+    // The delegate may have handed its last display buffer to a layer that
+    // is gone (a canvas hidden by display: none loses its layer, and its
+    // delegate keeps no buffer once displayed): prepare the current pixels
+    // again, so a new layer shows them without waiting for a draw.
+    if (needsPreparationForDisplay())
+        canvasBase().addCanvasNeedingPreparationForDisplayOrFlush();
 }
 
 RefPtr<ImageBuffer> CanvasRenderingContext::transferToImageBuffer()
