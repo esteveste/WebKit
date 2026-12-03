@@ -29,6 +29,7 @@
 #include "CachedImage.h"
 #include "CanvasPattern.h"
 #include "DestinationColorSpace.h"
+#include "Document.h"
 #include "GraphicsLayer.h"
 #include "GraphicsLayerContentsDisplayDelegate.h"
 #include "HTMLCanvasElement.h"
@@ -117,8 +118,10 @@ void CanvasRenderingContext::setContentsToLayer(GraphicsLayer& layer)
     // is gone (a canvas hidden by display: none loses its layer, and its
     // delegate keeps no buffer once displayed): prepare the current pixels
     // again, so a new layer shows them without waiting for a draw.
-    if (needsPreparationForDisplay())
-        canvasBase().addCanvasNeedingPreparationForDisplayOrFlush();
+    if (needsPreparationForDisplay() && !isInPreparationForDisplayOrFlush()) {
+        if (RefPtr document = dynamicDowncast<Document>(canvasBase().scriptExecutionContext()))
+            document->addCanvasNeedingPreparationForDisplayOrFlush(*this);
+    }
 }
 
 RefPtr<ImageBuffer> CanvasRenderingContext::transferToImageBuffer()
