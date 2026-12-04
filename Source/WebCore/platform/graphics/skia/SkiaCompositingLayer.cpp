@@ -1911,7 +1911,8 @@ void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, std::o
 
 // Bruma (webkit-layers step 4): what the walk has met so far, in paint order.
 // A composited layer outside every export that paints after a hole paints
-// above that window: the table exports it as an overlay, so the embedder
+// above that window (after a marked export, above that export: `afterHole`
+// is set by both): the table exports it as an overlay, so the embedder
 // stacks it there, wherever it moves the window. WebKit's overlap map
 // already gives a layer to what paints after a composited layer and
 // overlaps it (`IndirectCompositingReason::Overlap`), and content with no
@@ -2771,6 +2772,12 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             hole.covered |= hole.rect.intersects(onPage);
     }
     const bool isPaintRoot = marked || automatic || ancestry.isPlane;
+    // The embedder draws an export above the page's own area, so what paints
+    // after it is above it (an overlay), as after a hole, whether or not a
+    // hole is in it: its window's element may be `display: none` (no hole) or
+    // in the top layer (its hole painted after everything else).
+    if (marked)
+        walk.afterHole = true;
     // D11's (a): the first content that stays in the page says which group
     // the page's own area is in, and, in one, where it is in the order: an
     // entry of its own, its pixels painted without the group's effects
