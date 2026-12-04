@@ -71,6 +71,34 @@ Ref<SkiaCompositingLayer> SkiaCompositingLayer::create()
 
 SkiaCompositingLayer::~SkiaCompositingLayer() = default;
 
+// #168: its hole's embedder content, if it has any (a picture's is the embedder's).
+SkiaHoleContents* SkiaCompositingLayer::holeContents() const
+{
+    auto* contents = m_exportHoleIsPicture ? nullptr : SkiaHoleContentScope::contents(m_exportHoleID);
+    return contents && contents->current ? contents : nullptr;
+}
+
+#if ENABLE(DAMAGE_TRACKING)
+// What of it a new content frame changes: what changed since the frame it
+// drew last, when that is the one the change is from.
+void SkiaCompositingLayer::damageHoleContent()
+{
+    auto* contents = holeContents();
+    auto* content = contents ? contents->choose(m_exportHoleNatural) : nullptr;
+    const auto previous = std::exchange(m_holeContentSerial, content ? content->serial() : 0);
+    if (m_holeContentSerial == previous)
+        return;
+    if (!content || content != contents->current || contents->whole || !contents->fallback || contents->fallback->serial() != previous) {
+        damageWholeLayer();
+        return;
+    }
+    Damage damage(m_rect.size());
+    for (const auto& rect : contents->damage)
+        damage.add(content->mapFromSource(rect, m_exportHoleContents));
+    addDamage(WTF::move(damage));
+}
+#endif
+
 void SkiaCompositingLayer::invalidate()
 {
     m_backingStore = nullptr;
@@ -694,6 +722,8 @@ void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
 #if ENABLE(DAMAGE_TRACKING)
     // Collected before the content check, because a backdrop filter paints without content of its own.
     if (!context.shouldDraw()) {
+        if (m_exportHoleID)
+            damageHoleContent();
         collectFrameDamage(canvas, context);
         return;
     }
@@ -799,6 +829,17 @@ void SkiaCompositingLayer::paintContents(SkCanvas& canvas, PaintContext& context
 
     if (m_backingStore)
         context.imageSetBatch.addImageSet(canvas, *m_backingStore, transform, context.opacity, enableAntialias, context.damageRegionOrNull(), setupPaint());
+
+    // #168: an embedder's content for its hole, drawn as a replaced element's.
+    if (auto* contents = holeContents(); auto* content = contents ? contents->choose(m_exportHoleNatural) : nullptr) {
+        contents->drawn = content;
+        ScopedFlush autoFlush(canvas, context.imageSetBatch, ScopedFlush::Mode::FlushBefore);
+        SkAutoCanvasRestore restore(&canvas, true);
+        canvas.concat(transform);
+        if (!m_exportHoleClip.rect().isEmpty())
+            clipRect(canvas, m_exportHoleClip);
+        content->paint(canvas, m_exportHoleContents, setupPaint(), context.damageRegionOrNull());
+    }
 
     if (m_contentsSolidColor.isValid() && m_contentsSolidColor.isVisible()) {
         ScopedFlush autoFlush(canvas, context.imageSetBatch, ScopedFlush::Mode::FlushBefore);
@@ -1900,7 +1941,7 @@ void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, std::o
     if (m_backdrop.filter && backdropRootEntries && *backdropRootEntries != entries)
         segments.backdropBroken = true;
     m_exportSegment = segments.last;
-    if (m_exportHoleID)
+    if (isEmbedderHole())
         segments.pending = segments.afterHole = true;
     for (auto& child : m_children)
         child->assignExportSegments(segments, m_isBackdropRoot ? std::optional { entries } : backdropRootEntries, false);
@@ -1982,7 +2023,7 @@ void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vec
 // Whether it or a layer of its subtree is marked as an export or a hole.
 bool SkiaCompositingLayer::hasExportInSubtree() const
 {
-    if (m_exportID || m_exportHoleID)
+    if (m_exportID || isEmbedderHole())
         return true;
     for (const auto& child : m_children) {
         if (child->hasExportInSubtree())
@@ -1996,7 +2037,7 @@ bool SkiaCompositingLayer::hasExportInSubtree() const
 // its own would not).
 bool SkiaCompositingLayer::hasExportBoundaryInSubtree(bool contained) const
 {
-    if (m_exportHoleID || m_exportFixedImagePaint || (m_backdrop.filter && !contained))
+    if (isEmbedderHole() || m_exportFixedImagePaint || (m_backdrop.filter && !contained))
         return true;
     return std::ranges::any_of(m_children, [&](const auto& child) {
         return child->hasExportBoundaryInSubtree(contained || m_isBackdropRoot);
@@ -2879,6 +2920,14 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         hole.request = m_exportHoleRequest.scaled(deviceScale);
         if (m_exportHoleNatural)
             hole.natural = m_exportHoleNatural->scaled(deviceScale);
+        if (!hole.hidden)
+            SkiaHoleContentScope::shown(m_exportHoleID);
+        // #168: with an embedder's content it is painted here, in the unit
+        // it is in, with every effect on it: nothing is cut around it and
+        // nothing after it is over a window the embedder draws.
+        if (!isEmbedderHole()) {
+            (isPaintRoot ? inside : exported).append(WTF::move(hole));
+        } else {
         if (own.masked)
             hole.unrepresented.add(Unrepresented::Mask);
         if (own.filtered)
@@ -2904,6 +2953,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         }
         (isPaintRoot ? inside : exported).append(WTF::move(hole));
         walk.afterHole = true;
+        }
     }
 
     auto forChildren = exportAncestryOfChildren(own, moved);

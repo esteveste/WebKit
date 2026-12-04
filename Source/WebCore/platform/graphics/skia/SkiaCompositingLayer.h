@@ -41,6 +41,7 @@
 #include "SkiaCompositingLayerImageSetBatch.h"
 #include "SkiaCompositingLayerOverlapRegions.h"
 #include "SkiaDamageRegion.h"
+#include "SkiaHoleContent.h"
 #include "TextureMapperAnimation.h"
 #include "TransformationMatrix.h"
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
@@ -130,6 +131,9 @@ public:
         m_exportHoleRequest = request;
         m_exportHoleNatural = natural;
     }
+    // #168: a hole with an embedder's content composited here is not the
+    // embedder's to draw.
+    bool isEmbedderHole() const { return m_exportHoleID && !holeContents(); }
     // On a clip-path's mask layer: the rect, rounded rect or ellipse its path
     // was built from, if it was (the table says those as clips, not paths).
     void setClipShape(const std::optional<FloatRoundedRect>& shape) { m_clipShape = shape; }
@@ -432,7 +436,11 @@ private:
     bool isReplica() const { return !!m_replicatedLayer; }
     // Contents are painted into m_contentsRect, which the layer bounds do not have to contain.
     bool paintsContentsRect() const { return m_contentsBuffer || m_imageBackingStore || (m_contentsSolidColor.isValid() && m_contentsSolidColor.isVisible()); }
-    bool hasVisualContent() const { return m_backingStore || paintsContentsRect(); }
+    bool hasVisualContent() const { return m_backingStore || paintsContentsRect() || (holeContents() && holeContents()->choose(m_exportHoleNatural)); }
+    SkiaHoleContents* holeContents() const;
+#if ENABLE(DAMAGE_TRACKING)
+    void damageHoleContent();
+#endif
     bool hasVisiblePaintableContent() const { return !m_rect.isEmpty() && isOwnContentVisible() && hasVisualContent(); }
 
     // A backdrop filter paints the layer without any content of its own, so it contributes damage too.
@@ -689,6 +697,7 @@ private:
     uint64_t m_exportSave { 0 };
     FloatRect m_exportSaveRect;
     bool m_exportHoleIsPicture { false };
+    uint64_t m_holeContentSerial { 0 }; // #168: the content frame its paint drew last
     uint64_t m_exportBackdropID { 0 }; // Bruma (webkit-layers step 5)
     std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
     FloatRect m_exportFixedImageTile;
