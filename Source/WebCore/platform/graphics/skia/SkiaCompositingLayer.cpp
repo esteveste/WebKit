@@ -2923,11 +2923,10 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         if (!hole.hidden)
             SkiaHoleContentScope::shown(m_exportHoleID);
         // #168: with an embedder's content it is painted here, in the unit
-        // it is in, with every effect on it: nothing is cut around it and
-        // nothing after it is over a window the embedder draws.
-        if (!isEmbedderHole()) {
-            (isPaintRoot ? inside : exported).append(WTF::move(hole));
-        } else {
+        // it is in, with every effect on it: nothing is cut around it,
+        // nothing after it is over a window the embedder draws, and none of
+        // its effects is left to the embedder.
+        const bool embedder = isEmbedderHole();
         if (own.masked)
             hole.unrepresented.add(Unrepresented::Mask);
         if (own.filtered)
@@ -2936,7 +2935,9 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             hole.unrepresented.add(Unrepresented::Blend);
         if (own.reflected)
             hole.unrepresented.add(Unrepresented::Reflection);
-        if (!hole.hidden) {
+        if (!embedder)
+            hole.unrepresented = { };
+        if (!hole.hidden && embedder) {
             // What of the content shows (a replaced element's content larger
             // than its box is clipped to it).
             auto shown = hole.rect;
@@ -2952,8 +2953,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             }
         }
         (isPaintRoot ? inside : exported).append(WTF::move(hole));
-        walk.afterHole = true;
-        }
+        walk.afterHole |= embedder;
     }
 
     auto forChildren = exportAncestryOfChildren(own, moved);
