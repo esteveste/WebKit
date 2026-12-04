@@ -26,6 +26,7 @@
 #pragma once
 
 #if ENABLE(WPE_PLATFORM)
+#include "AcceleratedBackingStoreHoles.h"
 #include "ExportedLayerTable.h"
 #include "FenceMonitor.h"
 #include "MessageReceiver.h"
@@ -98,6 +99,7 @@ private:
     void bufferRendered();
     void bufferReleased(WPEBuffer*);
     void toplevelChanged();
+    void holeContentReleased(uint64_t serial, WTF::UnixFileDescriptor&&);
 
     void notifyBufferConfigurationIfNeeded();
 
@@ -115,6 +117,7 @@ private:
     HashMap<RendererBufferIdentifier, GRefPtr<WPEBuffer>> m_buffers;
     HashMap<WPEBuffer*, RendererBufferIdentifier> m_bufferIDs;
     std::optional<unsigned> m_targetBufferCount;
+    AcceleratedBackingStoreHoles m_holes; // Bruma (#168)
 };
 
 } // namespace WebKit

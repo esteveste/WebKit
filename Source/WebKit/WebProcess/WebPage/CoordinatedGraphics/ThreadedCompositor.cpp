@@ -112,6 +112,12 @@ ThreadedCompositor::ThreadedCompositor(WebPage& webPage, LayerTreeHost& layerTre
     updateSceneAttributes(webPage.size(), webPage.deviceScaleFactor());
 
     m_surface->didCreateCompositingRunLoop(m_workQueue->runLoop());
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+    // Bruma (#168): a visible hole's new content is composited at once.
+    m_surface->setHoleContentHandler([this] {
+        requestComposition(CompositionReason::VideoFrame);
+    });
+#endif
 
     m_workQueue->dispatchSync([this] {
         // GLNativeWindowType depends on the EGL implementation: reinterpret_cast works
@@ -1118,6 +1124,10 @@ void ThreadedCompositor::renderLayerTree()
 
     TransformationMatrix viewportTransform;
     viewportTransform.scale(deviceScaleFactor);
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+    // Bruma (#168): the walk that lists the holes and the paint read one state of their contents.
+    SkiaHoleContentScope holeContents(m_surface->holeContents().registry());
+#endif
 
     // Bruma (webkit-layers E1): with exports, the layer state is committed
     // first, so the exports can be planned and the buffer sized for them.

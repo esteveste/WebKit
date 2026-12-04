@@ -31,3 +31,4 @@ void wpeViewToplevelStateChanged(WPEView*, WPEToplevelState);
 void wpeViewScaleChanged(WPEView*, double);
 void wpeViewScreenChanged(WPEView*);
 void wpeViewPreferredBufferFormatsChanged(WPEView*);
+void wpeViewHoleContentClassInit(WPEViewClass*); // WPEViewHoleContent.cpp

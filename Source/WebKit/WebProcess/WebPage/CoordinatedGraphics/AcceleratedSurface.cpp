@@ -125,6 +125,11 @@ AcceleratedSurface::AcceleratedSurface(WebPage& webPage, Function<void()>&& fram
     , m_swapChain(*this)
     , m_isVisible(webPage.activityState().contains(ActivityState::IsVisible))
     , m_useExplicitSync(usesGL() && useExplicitSync())
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+    , m_holeContents([this](uint64_t serial, UnixFileDescriptor&& releaseFence) {
+        WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::HoleContentReleased(serial, WTF::move(releaseFence)), m_id);
+    })
+#endif
 #if ENABLE(DAMAGE_TRACKING)
     , m_damageTracker(m_swapChain, !usesGL())
 #endif
@@ -260,7 +265,13 @@ void AcceleratedSurface::RenderTargetShareableBuffer::initializeColorBuffer(EGLI
 
 void AcceleratedSurface::RenderTargetShareableBuffer::sendFrame(Vector<WebCore::IntRect, 1>&& damageRects, ExportedLayers&& exported)
 {
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+    auto fence = m_renderingFenceFD.duplicate();
+#endif
     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::Frame(m_id, WTF::move(damageRects), WTF::move(m_renderingFenceFD), WTF::move(exported)), m_surface->surfaceID());
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+    m_surface->m_holeContents.frameSent(fence);
+#endif
 }
 
 void AcceleratedSurface::RenderTargetShareableBuffer::willRenderFrame()
@@ -1068,6 +1079,9 @@ void AcceleratedSurface::didCreateCompositingRunLoop(RunLoop& runLoop)
 void AcceleratedSurface::willDestroyCompositingRunLoop()
 {
     m_frameCompleteHandler = nullptr;
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+    m_holeContentHandler = nullptr;
+#endif
 
 #if USE(WPE_RENDERER)
     if (m_swapChain.type() == SwapChain::Type::WPEBackend)
@@ -1237,6 +1251,14 @@ void AcceleratedSurface::releaseBuffer(RendererBufferIdentifier targetID, UnixFi
     ASSERT(m_swapChain.type() != SwapChain::Type::WPEBackend);
 #endif
     m_swapChain.releaseTarget(targetID, WTF::move(releaseFence));
+}
+#endif
+
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+void AcceleratedSurface::holeContent(uint64_t holeID, uint64_t bufferID, uint64_t serial, IntRect&& source, IntSize&& size, Vector<IntRect>&& damage, UnixFileDescriptor&& acquireFence)
+{
+    if (m_holeContents.setContent(holeID, bufferID, serial, source, size, WTF::move(damage), WTF::move(acquireFence)) && m_holeContentHandler)
+        m_holeContentHandler();
 }
 #endif
 

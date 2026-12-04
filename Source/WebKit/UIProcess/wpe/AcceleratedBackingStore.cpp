@@ -67,6 +67,7 @@ AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage, WPEView*
             renderPendingBuffer();
     })
     , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
+    , m_holes(view)
 {
     // Bruma (webkit-layers X3): this view's frames carry exported layers
     // (WEBKIT_EXPORT_LAYERS), so the embedder can tell a WebKit that
@@ -118,6 +119,7 @@ void AcceleratedBackingStore::updateSurfaceID(uint64_t surfaceID)
         m_legacyMainFrameProcess = m_webPage->legacyMainFrameProcess();
         protect(*m_legacyMainFrameProcess)->addMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID, *this);
     }
+    m_holes.setSurface(m_surfaceID ? m_legacyMainFrameProcess.get() : nullptr, m_surfaceID);
 }
 
 void AcceleratedBackingStore::didChangeBufferConfiguration(uint32_t bufferCount)
@@ -483,6 +485,11 @@ void AcceleratedBackingStore::bufferReleased(WPEBuffer* buffer)
         if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
             legacyMainFrameProcess->send(Messages::AcceleratedSurface::ReleaseBuffer(*id, WTF::move(releaseFence)), m_surfaceID);
     }
+}
+
+void AcceleratedBackingStore::holeContentReleased(uint64_t serial, UnixFileDescriptor&& releaseFence)
+{
+    m_holes.released(serial, WTF::move(releaseFence));
 }
 
 void AcceleratedBackingStore::toplevelChanged()

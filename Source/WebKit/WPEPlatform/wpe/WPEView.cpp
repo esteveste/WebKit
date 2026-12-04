@@ -451,6 +451,8 @@ static void wpe_view_class_init(WPEViewClass* viewClass)
         G_TYPE_NONE, 1,
         WPE_TYPE_BUFFER);
 
+    wpeViewHoleContentClassInit(viewClass);
+
     /**
      * WPEView::event:
      * @view: a #WPEView

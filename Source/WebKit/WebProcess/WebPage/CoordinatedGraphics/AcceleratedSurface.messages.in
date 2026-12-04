@@ -28,4 +28,9 @@
 messages -> AcceleratedSurface {
     ReleaseBuffer(WebKit::RendererBufferIdentifier id, UnixFileDescriptor releaseFence)
     FrameDone()
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+    HoleBufferCreated(uint64_t id, WebCore::DMABufBufferAttributes attributes)
+    HoleContent(uint64_t holeID, uint64_t bufferID, uint64_t serial, WebCore::IntRect source, WebCore::IntSize size, Vector<WebCore::IntRect> damage, UnixFileDescriptor acquireFence)
+    HoleBufferDestroyed(uint64_t id)
+#endif
 }

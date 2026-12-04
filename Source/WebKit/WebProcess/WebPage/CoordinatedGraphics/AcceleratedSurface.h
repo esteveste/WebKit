@@ -28,6 +28,7 @@
 #if USE(COORDINATED_GRAPHICS)
 
 #include "ExportedLayerTable.h"
+#include "HoleContents.h"
 #include "MessageReceiver.h"
 #include "RendererBufferIdentifier.h"
 #include <WebCore/Color.h>
@@ -185,6 +186,16 @@ private:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
 
     void releaseBuffer(RendererBufferIdentifier, WTF::UnixFileDescriptor&&);
+#endif
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+public:
+    // #168: the embedder's content for the page's holes.
+    HoleContents& holeContents() { return m_holeContents; }
+    void setHoleContentHandler(Function<void()>&& handler) { m_holeContentHandler = WTF::move(handler); }
+private:
+    void holeBufferCreated(uint64_t id, WebCore::DMABufBufferAttributes&& attributes) { m_holeContents.bufferCreated(id, WTF::move(attributes)); }
+    void holeContent(uint64_t holeID, uint64_t bufferID, uint64_t serial, WebCore::IntRect&&, WebCore::IntSize&&, Vector<WebCore::IntRect>&&, WTF::UnixFileDescriptor&&);
+    void holeBufferDestroyed(uint64_t id) { m_holeContents.bufferDestroyed(id); }
 #endif
     void frameDone();
     void releaseUnusedBuffersTimerFired();
@@ -506,6 +517,10 @@ private:
     bool m_useExplicitSync { false };
     std::unique_ptr<RunLoop::Timer> m_releaseUnusedBuffersTimer;
     RefPtr<WTF::RunLoop> m_compositingRunLoop;
+#if ENABLE(WPE_PLATFORM) && USE(SKIA)
+    HoleContents m_holeContents;
+    Function<void()> m_holeContentHandler;
+#endif
 #if ENABLE(DAMAGE_TRACKING)
     SwapChainDamageTracker m_damageTracker;
 #endif

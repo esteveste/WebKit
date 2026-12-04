@@ -38,5 +38,6 @@ messages -> AcceleratedBackingStore {
 
 #if ENABLE(WPE_PLATFORM)
     DidChangeBufferConfiguration(uint32_t bufferCount);
+    HoleContentReleased(uint64_t serial, UnixFileDescriptor releaseFence)
 #endif
 }
