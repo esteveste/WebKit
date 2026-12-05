@@ -120,6 +120,9 @@ public:
 #if ENABLE(TOUCH_EVENT_REGIONS)
     , EventTrackingRegions touchEventListenerRegion
 #endif
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    , WebCore::Region pointerMoveEventListenerRegion
+#endif
 #if ENABLE(EDITABLE_REGION)
     , std::optional<WebCore::Region>
 #endif
@@ -152,6 +155,11 @@ public:
 #if ENABLE(TOUCH_EVENT_REGIONS)
     WEBCORE_EXPORT TrackingType eventTrackingTypeForPoint(EventTrackingRegionsEventType, const IntPoint&) const;
     const EventTrackingRegions& touchEventListenerRegion() const LIFETIME_BOUND { return m_touchEventListenerRegion; }
+#endif
+
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    // Where a pointermove or mousemove listener hears the pointer.
+    const Region& pointerMoveEventListenerRegion() const LIFETIME_BOUND { return m_pointerMoveEventListenerRegion; }
 #endif
 
 #if ENABLE(WHEEL_EVENT_REGIONS)
@@ -192,6 +200,9 @@ private:
 #endif
 #if ENABLE(TOUCH_EVENT_REGIONS)
     EventTrackingRegions m_touchEventListenerRegion;
+#endif
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    Region m_pointerMoveEventListenerRegion;
 #endif
 #if ENABLE(EDITABLE_REGION)
     std::optional<Region> m_editableRegion;

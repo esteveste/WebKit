@@ -354,8 +354,11 @@ typedef enum {
  *   pixels, inside its clips; none: it takes no pointer. Contents have that
  *   of what they paint, a hole its element's own
  * @n_input: the number of @input rects
- * @move_input: (array length=n_move_input): the part of @input that listens
- *   for pointermove. Not filled yet
+ * @move_input: (array length=n_move_input): the part of @input where a
+ *   pointermove or mousemove listener hears the pointer (on the element, an
+ *   ancestor, the document or the window), passive or not. An embedder that
+ *   leads a drag itself (a compositor's window move) gives the page the
+ *   drag's pointer moves when it began there
  * @n_move_input: the number of @move_input rects
  * @request: for a hole, the size its layout asks of the content (its content
  *   box), width and height in the layer's pixels

@@ -6608,6 +6608,21 @@ void Document::invalidateEventListenerRegions()
         protect(documentElement())->invalidateStyle();
 }
 
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+// A pointermove or mousemove listener added to or removed from `node`: its
+// style's listener types (and, for the document or the window, the root's)
+// and the event regions with them, in a rendering update of their own: a
+// listener alone changes nothing painted, and the style can be resolved
+// outside one, which updates no event region.
+void Document::pointerMoveEventListenersChanged(Node& node)
+{
+    wheelOrTouchEventHandlersChanged(&node);
+    invalidateEventListenerRegions();
+    if (RefPtr page = this->page())
+        page->scheduleRenderingUpdate(RenderingUpdateStep::EventRegionUpdate);
+}
+#endif
+
 void Document::invalidateRenderingDependentRegions()
 {
 #if ENABLE(IOS_TOUCH_EVENTS)

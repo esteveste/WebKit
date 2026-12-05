@@ -1418,6 +1418,9 @@ public:
     void invalidateEventRegionsForFrame(HTMLFrameOwnerElement&);
 
     void invalidateEventListenerRegions();
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    void pointerMoveEventListenersChanged(Node&);
+#endif
 
     void removeAllEventListeners() final;
 

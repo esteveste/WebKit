@@ -842,10 +842,17 @@ void CoordinatedPlatformLayer::setEventRegion(const EventRegion& eventRegion)
 {
     assertIsHeld(m_lock);
     // Bruma (webkit-layers X2b): the compositing layer gets it too, for an
-    // export's input area.
-    if (m_eventRegion.region() != eventRegion.region())
-        m_pendingChanges.add(Change::ExportID);
+    // export's input area, in a frame of its own when nothing is painted
+    // with it (a listener added).
+    bool exportChanged = m_eventRegion.region() != eventRegion.region();
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    exportChanged |= m_eventRegion.pointerMoveEventListenerRegion() != eventRegion.pointerMoveEventListenerRegion();
+#endif
     m_eventRegion = eventRegion;
+    if (exportChanged) {
+        m_pendingChanges.add(Change::ExportID);
+        notifyCompositionRequired();
+    }
 }
 
 const EventRegion& CoordinatedPlatformLayer::eventRegion() const
@@ -1437,7 +1444,11 @@ void CoordinatedPlatformLayer::flushCompositingStateOnSkiaTarget(const OptionSet
             layer.setExportCapture(m_exportCaptured, m_exportSave, m_exportSaveRect, m_exportHoleIsPicture);
             layer.setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, m_exportFixedImageFiltered, m_exportFixedImageExact, m_exportFixedUnhandled);
             layer.setExportApart(m_exportApart);
-            layer.setExportInput(m_eventRegion.region().rects());
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+            layer.setExportInput(m_eventRegion.region().rects(), m_eventRegion.pointerMoveEventListenerRegion().rects());
+#else
+            layer.setExportInput(m_eventRegion.region().rects(), { });
+#endif
             m_pendingChanges.remove(Change::ExportID);
         }
 

@@ -444,6 +444,9 @@ EventRegion::EventRegion(Region&& region
 #if ENABLE(TOUCH_EVENT_REGIONS)
     , EventTrackingRegions touchEventListenerRegion
 #endif
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    , WebCore::Region pointerMoveEventListenerRegion
+#endif
 #if ENABLE(EDITABLE_REGION)
     , std::optional<WebCore::Region> editableRegion
 #endif
@@ -461,6 +464,9 @@ EventRegion::EventRegion(Region&& region
 #endif
 #if ENABLE(TOUCH_EVENT_REGIONS)
     , m_touchEventListenerRegion(WTF::move(touchEventListenerRegion))
+#endif
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    , m_pointerMoveEventListenerRegion(WTF::move(pointerMoveEventListenerRegion))
 #endif
 #if ENABLE(EDITABLE_REGION)
     , m_editableRegion(WTF::move(editableRegion))
@@ -517,6 +523,10 @@ void EventRegion::translate(const IntSize& offset)
 
 #if ENABLE(TOUCH_EVENT_REGIONS)
     m_touchEventListenerRegion.translate(offset);
+#endif
+
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    m_pointerMoveEventListenerRegion.translate(offset);
 #endif
 
 #if ENABLE(EDITABLE_REGION)
@@ -729,6 +739,10 @@ static EventTrackingRegionsEventType eventTypeForEventListenerType(EventListener
 
 void EventRegion::uniteEventListeners(const Region& region, OptionSet<EventListenerRegionType> eventListenerRegionTypes)
 {
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    if (eventListenerRegionTypes.contains(EventListenerRegionType::PointerOrMouseMove))
+        m_pointerMoveEventListenerRegion.unite(region);
+#endif
 #if ENABLE(WHEEL_EVENT_REGIONS)
     if (eventListenerRegionTypes.contains(EventListenerRegionType::Wheel)) {
         m_wheelEventListenerRegion.unite(region);

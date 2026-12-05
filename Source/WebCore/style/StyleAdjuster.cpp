@@ -302,6 +302,14 @@ OptionSet<EventListenerRegionType> Adjuster::computeEventListenerRegionTypes(con
     }
 #endif
 
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    // Where the page hears pointer moves, for an embedder that leads a drag
+    // itself (a compositor's window move): it gives the page the drag's
+    // moves only there.
+    if (eventTarget.hasEventListeners() && (eventTarget.hasEventListeners(eventNames().pointermoveEvent) || eventTarget.hasEventListeners(eventNames().mousemoveEvent)))
+        types.add(EventListenerRegionType::PointerOrMouseMove);
+#endif
+
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
     if (document.page() && document.page()->shouldBuildInteractionRegions()) {
         if (const auto* node = dynamicDowncast<Node>(eventTarget)) {

@@ -2108,6 +2108,10 @@ bool LocalDOMWindow::addEventListener(const AtomString& eventType, Ref<EventList
         }
         else if (eventType == eventNames.storageEvent)
             didAddStorageEventListener(*this);
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+        if (eventType == eventNames.pointermoveEvent || eventType == eventNames.mousemoveEvent)
+            document->pointerMoveEventListenersChanged(*document);
+#endif
     }
 
     switch (typeInfo.type()) {
@@ -2377,6 +2381,10 @@ bool LocalDOMWindow::removeEventListener(const AtomString& eventType, EventListe
             document->invalidateEventListenerRegions();
 #endif
         }
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+        if (eventType == eventNames.pointermoveEvent || eventType == eventNames.mousemoveEvent)
+            document->pointerMoveEventListenersChanged(*document);
+#endif
     }
 
     switch (typeInfo.type()) {

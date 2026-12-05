@@ -2487,6 +2487,10 @@ static inline bool tryAddEventListener(Node* targetNode, const AtomString& event
     }
     else if (typeInfo.isInCategory(EventCategory::MouseClickRelated))
         document->didAddOrRemoveMouseEventHandler(*targetNode);
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    if (eventType == eventNames.pointermoveEvent || eventType == eventNames.mousemoveEvent)
+        document->pointerMoveEventListenersChanged(*targetNode);
+#endif
 
 #if PLATFORM(IOS_FAMILY)
     if (targetNode == document.ptr() && typeInfo.type() == EventType::scroll) {
@@ -2551,6 +2555,10 @@ static void didRemoveEventListenersOfType(Node& targetNode, const AtomString& ev
         document->invalidateEventListenerRegions();
     } else if (typeInfo.isInCategory(EventCategory::MouseClickRelated))
         document->didAddOrRemoveMouseEventHandler(targetNode);
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    if (eventType == eventNames.pointermoveEvent || eventType == eventNames.mousemoveEvent)
+        document->pointerMoveEventListenersChanged(targetNode);
+#endif
 
 #if PLATFORM(IOS_FAMILY)
     if (&targetNode == document.ptr() && typeInfo.type() == EventType::scroll) {

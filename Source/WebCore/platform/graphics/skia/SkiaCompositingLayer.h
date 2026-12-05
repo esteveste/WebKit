@@ -153,7 +153,11 @@ public:
     void setExportBox(const std::optional<FloatRect>& box) { m_exportBox = box; }
     // X2b: where this layer takes the pointer (its event region), in layer
     // coordinates, for an export's input area.
-    void setExportInput(Vector<IntRect, 1>&& rects) { m_exportInput = WTF::move(rects); }
+    void setExportInput(Vector<IntRect, 1>&& rects, Vector<IntRect, 1>&& moveRects)
+    {
+        m_exportInput = WTF::move(rects);
+        m_exportMoveInput = WTF::move(moveRects);
+    }
     // On the root: whether exported layers are kept out of the tree's walk.
     // Off, they are painted in place, as with a stock WebKit.
     void setExportsEnabled(bool enabled) { m_exportsEnabled = enabled; }
@@ -265,6 +269,9 @@ public:
         // Where it takes the pointer (X2b, step 4): the event regions of the
         // layers it paints; a hole's own.
         Vector<IntRect, 1> input;
+        // Bruma (#92): the part of it with a pointermove or mousemove
+        // listener.
+        Vector<IntRect, 1> moveInput;
         // Contents (step 5): its root's backdrop-filter, or the one that
         // starts its segment, left unpainted for the embedder to draw from
         // what is behind it on the screen: its border box's rounded rect in
@@ -430,8 +437,8 @@ private:
     std::optional<Damage> exportedDamage(const IntRect& bounds, std::optional<unsigned> segment);
     bool inExportSegment(std::optional<unsigned> segment) const { return !segment || (*segment >= m_exportSegment && *segment <= m_exportSegmentLast); }
     bool exportChildrenChanged() const;
-    void collectExportInput(Region&, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const;
-    void collectExportInputInside(Region&, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const;
+    void collectExportInput(Region&, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot, bool move = false) const;
+    void collectExportInputInside(Region&, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot, bool move) const;
     void enterExport(float deviceScale);
     FloatPoint exportedPlace(const TransformationMatrix& entryTransform, const TransformationMatrix& combined, const FloatPoint& corner, float deviceScale) const;
     void placeInExport(TransformationMatrix anchored, bool isRoot);
@@ -738,6 +745,8 @@ private:
     std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)
     std::optional<FloatRoundedRect> m_clipShape; // Bruma (webkit-layers step 2)
     Vector<IntRect, 1> m_exportInput;
+    // Bruma (#92): the part of it with a pointermove or mousemove listener.
+    Vector<IntRect, 1> m_exportMoveInput;
     bool m_exportsEnabled { false };
     std::optional<MonotonicTime> m_exportPlanTime; // on the root: the time the exports were planned at
     bool m_childrenChangedForExport { false }; // since the last paint, for exportSubtreeChanged()

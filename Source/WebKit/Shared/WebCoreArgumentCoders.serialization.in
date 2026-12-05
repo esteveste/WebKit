@@ -4082,6 +4082,9 @@ class WebCore::EventRegion {
 #if ENABLE(TOUCH_EVENT_REGIONS)
     WebCore::EventTrackingRegions m_touchEventListenerRegion;
 #endif
+#if ENABLE(POINTER_MOVE_EVENT_REGIONS)
+    WebCore::Region m_pointerMoveEventListenerRegion;
+#endif
 #if ENABLE(EDITABLE_REGION)
     std::optional<WebCore::Region> m_editableRegion;
 #endif

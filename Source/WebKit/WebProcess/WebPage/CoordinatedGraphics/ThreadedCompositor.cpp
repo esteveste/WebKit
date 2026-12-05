@@ -715,6 +715,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.contentState = static_cast<ExportedLayerContentState>(layer.contentState);
         entry.content = layer.content;
         entry.input = WTF::move(layer.input);
+        entry.moveInput = WTF::move(layer.moveInput);
         if (layer.backdrop) {
             ExportedLayerBackdrop backdrop;
             backdrop.id = layer.backdrop->id;

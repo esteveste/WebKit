@@ -3063,6 +3063,8 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             resolveExportedClips(hole, inner, own.innerClipPaths, nullptr, hole.innerClip);
             for (const auto& rect : m_exportInput)
                 hole.input.append(enclosingIntRect(scaled(FloatRect(rect))));
+            for (const auto& rect : m_exportMoveInput)
+                hole.moveInput.append(enclosingIntRect(scaled(FloatRect(rect))));
         }
         hole.rect = scaled(m_exportHoleContents);
         hole.place = (ancestry.inExport ? *ancestry.inExport : *this).exportedPlace(hole.transform, m_transforms.combined, hole.rect.location(), deviceScale);
@@ -3283,8 +3285,11 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     for (auto [s, run] : segments.pairs) {
         auto& segment = entries[s];
         Region input;
-        if (!segment.hidden)
+        Region moveInput;
+        if (!segment.hidden) {
             collectExportInput(input, entry.segmented ? std::optional { s } : std::nullopt, segments.runs ? std::optional { run } : std::nullopt, std::nullopt, true);
+            collectExportInput(moveInput, entry.segmented ? std::optional { s } : std::nullopt, segments.runs ? std::optional { run } : std::nullopt, std::nullopt, true, true);
+        }
         if (segmentMet != s) {
             segmentMet = s;
             inputOnly = segment;
@@ -3293,11 +3298,13 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             inputOnly.backdrop = std::nullopt;
             inputOnly.fixedImage = std::nullopt;
             segment.input = input.rects();
+            segment.moveInput = moveInput.rects();
             if ((!s && !ancestry.isPlane) || !segment.parts.isEmpty() || !segment.input.isEmpty() || segment.backdrop || segment.fixedImage)
                 exported.append(WTF::move(segment));
         } else if (!input.isEmpty()) {
             exported.append(inputOnly);
             exported.last().input = input.rects();
+            exported.last().moveInput = moveInput.rects();
         }
         for (auto& item : inside) {
             if (item.layer && item.after == s && item.afterRun == run)
@@ -3453,23 +3460,23 @@ static void uniteInPath(Region& input, Region& region, const SkPath& path, const
 // scrolling tree reads, whatever is drawn: a transparent element takes the
 // pointer as on the page, a hidden back face turned away does not. A hole's
 // is its own.
-void SkiaCompositingLayer::collectExportInput(Region& input, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const
+void SkiaCompositingLayer::collectExportInput(Region& input, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot, bool move) const
 {
     if (hidesSubtree() || !inExportSegment(segment) || (!isRoot && m_exportSplits3D))
         return;
     if (const bool ownContentAlone = isRoot && paintsOwnContentAlone(); !ownContentAlone && m_mask && m_mask->m_clipPath) {
         Region inPath;
-        collectExportInputInside(inPath, segment, run, clip, isRoot);
+        collectExportInputInside(inPath, segment, run, clip, isRoot, move);
         uniteInPath(input, inPath, *m_mask->m_clipPath, onPlane(m_mask->paintTransform()));
     } else
-        collectExportInputInside(input, segment, run, clip, isRoot);
+        collectExportInputInside(input, segment, run, clip, isRoot, move);
 }
 
-void SkiaCompositingLayer::collectExportInputInside(Region& input, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const
+void SkiaCompositingLayer::collectExportInputInside(Region& input, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot, bool move) const
 {
     auto matrix = onPlane(paintTransform());
     if (m_visible && !m_exportHoleID && (!segment || m_exportSegment == *segment) && (!run || m_exportInputRun == *run)) {
-        for (const auto& rect : m_exportInput) {
+        for (const auto& rect : move ? m_exportMoveInput : m_exportInput) {
             auto mapped = matrix.mapRect(FloatRect(rect));
             if (clip)
                 mapped.intersect(*clip);
@@ -3488,12 +3495,12 @@ void SkiaCompositingLayer::collectExportInputInside(Region& input, std::optional
     }
     if (m_preserves3D || !m_contentsRectClipsDescendants || !m_contentsClippingRect.hasNonZeroRadii()) {
         for (const auto& child : m_children)
-            child->collectExportInput(input, segment, run, childClip, false);
+            child->collectExportInput(input, segment, run, childClip, false, move);
         return;
     }
     Region inCorners;
     for (const auto& child : m_children)
-        child->collectExportInput(inCorners, segment, run, childClip, false);
+        child->collectExportInput(inCorners, segment, run, childClip, false, move);
     uniteInPath(input, inCorners, SkPath::RRect(SkRRect(m_contentsClippingRect)), matrix);
 }
 
