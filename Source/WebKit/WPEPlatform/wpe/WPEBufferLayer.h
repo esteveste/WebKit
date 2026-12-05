@@ -45,7 +45,7 @@ G_BEGIN_DECLS
  * (wpe_buffer_get_layers_version()) before it reads any layers: with another
  * one, it would misread them.
  */
-#define WPE_BUFFER_LAYERS_VERSION 4
+#define WPE_BUFFER_LAYERS_VERSION 5
 
 /**
  * WPEBufferLayerUnrepresented:
@@ -101,6 +101,30 @@ typedef enum {
     WPE_BUFFER_LAYER_UNREPRESENTED_GROUP = 1 << 10,
     WPE_BUFFER_LAYER_UNREPRESENTED_APART = 1 << 11
 } WPEBufferLayerUnrepresented;
+
+/**
+ * WPEBufferLayerContentState:
+ * @WPE_BUFFER_LAYER_CONTENT_EMBEDDER: the embedder draws the hole's content
+ *   (it gave the hole none, wpe_view_set_hole_content())
+ * @WPE_BUFFER_LAYER_CONTENT_WANTED: the page would composite the hole's
+ *   content but has none; the hole is laid out as one the embedder draws.
+ *   No frame has one yet
+ * @WPE_BUFFER_LAYER_CONTENT_DRAWN: the page composited the embedder's content
+ *   frame @content in the hole, with every effect on it: the embedder draws
+ *   nothing there
+ * @WPE_BUFFER_LAYER_CONTENT_UNMATCHED: the page composites the hole's
+ *   content but has none of the natural size this paint was laid out for, so
+ *   it drew none (never one of another size): the element's own painting
+ *   shows, and the embedder draws nothing there
+ *
+ * Who draws a hole's content in a frame (#WPEBufferLayer's @content_state).
+ */
+typedef enum {
+    WPE_BUFFER_LAYER_CONTENT_EMBEDDER,
+    WPE_BUFFER_LAYER_CONTENT_WANTED,
+    WPE_BUFFER_LAYER_CONTENT_DRAWN,
+    WPE_BUFFER_LAYER_CONTENT_UNMATCHED
+} WPEBufferLayerContentState;
 
 /**
  * WPEBufferLayerPart:
@@ -345,6 +369,11 @@ typedef enum {
  *   layer on its own
  * @image_tile: one tile, x, y, width, height in the buffer's pixels
  * @image_clip: its clip (its rect always set): it moves with the layer
+ * @content_state: for a hole, a #WPEBufferLayerContentState: who draws its
+ *   content in this frame. A hidden hole says the content a paint of it
+ *   takes, which is not drawn
+ * @content: for a hole the page drew content in, the serial of that content
+ *   frame (wpe_view_set_hole_content()); 0: none
  *
  * A layer of the frame a #WPEBuffer holds, painted apart or left for the
  * embedder, which composites it with these properties. Layers come in the
@@ -393,6 +422,8 @@ typedef struct {
     float image_rect[4];
     float image_tile[4];
     WPEBufferLayerClip image_clip;
+    WPEBufferLayerContentState content_state;
+    guint64 content;
 } WPEBufferLayer;
 
 /**

@@ -417,6 +417,9 @@ static void setLayers(WPEBuffer* buffer, ExportedLayerTable&& table)
             setRect(layer.image->tile, entry.image_tile);
             setClip(layer.image->clip, entry.image_clip);
         }
+        static_assert(static_cast<unsigned>(ExportedLayerContentState::Unmatched) == WPE_BUFFER_LAYER_CONTENT_UNMATCHED);
+        entry.content_state = static_cast<WPEBufferLayerContentState>(layer.contentState);
+        entry.content = layer.content;
         return entry;
     });
     auto groups = table.groups.map([&](const auto& group) {
@@ -437,7 +440,7 @@ static void setLayers(WPEBuffer* buffer, ExportedLayerTable&& table)
         setRect(group.saveRect, entry.save_rect);
         return entry;
     });
-    wpe_buffer_set_layers(buffer, layers.span().data(), layers.size(), groups.span().data(), groups.size(), table.stamp);
+    wpe_buffer_set_layers(buffer, layers.span().data(), layers.size(), groups.span().data(), groups.size(), table.stamp, table.contentsSeen);
 }
 
 void AcceleratedBackingStore::renderPendingBuffer()

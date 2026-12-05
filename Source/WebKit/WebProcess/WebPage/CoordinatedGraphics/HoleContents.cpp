@@ -66,6 +66,7 @@ bool HoleContents::setContent(uint64_t holeID, uint64_t bufferID, uint64_t seria
             release(*contents.fallback);
         return shown;
     }
+    m_registry.seen = std::max(m_registry.seen, serial);
     auto buffer = m_buffers.find(bufferID);
     if (buffer == m_buffers.end()) {
         m_released(serial, { });

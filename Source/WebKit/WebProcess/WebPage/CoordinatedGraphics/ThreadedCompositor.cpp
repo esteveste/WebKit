@@ -530,7 +530,7 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
     if (hasExportTable)
         paintExportedLayers(*canvas, size, pageDamage);
     else if (m_exportLayers)
-        m_surface->setExportedLayers({ { }, { }, m_exportStamp });
+        m_surface->setExportedLayers({ { }, { }, m_exportStamp, SkiaHoleContentScope::seen() });
 
     if (m_fpsCounter.drawsFPS)
         drawFPSCounter(*canvas);
@@ -711,6 +711,8 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.rect = layer.rect;
         entry.request = layer.request;
         entry.natural = layer.natural;
+        entry.contentState = static_cast<ExportedLayerContentState>(layer.contentState);
+        entry.content = layer.content;
         entry.input = WTF::move(layer.input);
         if (layer.backdrop) {
             ExportedLayerBackdrop backdrop;
@@ -1032,6 +1034,7 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
     }
     m_exportPlan.clear();
     table.stamp = m_exportStamp;
+    table.contentsSeen = SkiaHoleContentScope::seen();
     table.groups = std::exchange(m_exportGroups, { });
     m_surface->setExportedLayers(WTF::move(table));
 

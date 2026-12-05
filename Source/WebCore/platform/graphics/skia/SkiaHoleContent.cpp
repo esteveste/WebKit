@@ -109,6 +109,11 @@ void SkiaHoleContentScope::shown(uint64_t holeID)
         currentRegistry->shown.add(holeID);
 }
 
+uint64_t SkiaHoleContentScope::seen()
+{
+    return currentRegistry ? currentRegistry->seen : 0;
+}
+
 } // namespace WebCore
 
 #endif // USE(COORDINATED_GRAPHICS) && USE(SKIA)

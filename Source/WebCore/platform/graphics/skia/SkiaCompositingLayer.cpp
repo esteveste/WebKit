@@ -2935,8 +2935,13 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             hole.unrepresented.add(Unrepresented::Blend);
         if (own.reflected)
             hole.unrepresented.add(Unrepresented::Reflection);
-        if (!embedder)
+        if (!embedder) {
             hole.unrepresented = { };
+            // What its paint draws: the frame chosen for this layout, or none.
+            auto* content = holeContents()->choose(m_exportHoleNatural);
+            hole.contentState = content ? Exported::ContentState::Drawn : Exported::ContentState::Unmatched;
+            hole.content = content ? content->serial() : 0;
+        }
         if (!hole.hidden && embedder) {
             // What of the content shows (a replaced element's content larger
             // than its box is clipped to it).

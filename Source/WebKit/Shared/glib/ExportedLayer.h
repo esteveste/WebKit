@@ -105,6 +105,9 @@ struct ExportedLayerImage {
 // saved; the page's own area of the buffer.
 enum class ExportedLayerKind : uint8_t { Export, Overlay, Hole, Picture, Page };
 
+// As WPEBufferLayerContentState: who draws a hole's content in this frame.
+enum class ExportedLayerContentState : uint8_t { Embedder, Wanted, Drawn, Unmatched };
+
 // WPEBufferLayer, which documents its fields and says which are not filled
 // yet.
 struct ExportedLayer {
@@ -129,6 +132,8 @@ struct ExportedLayer {
     Vector<WebCore::IntRect> moveInput; // the part of `input` that listens for pointermove
     std::optional<ExportedLayerBackdrop> backdrop; // a backdrop-filter drawn under it
     std::optional<ExportedLayerImage> image; // contents: a background fixed to the page that starts it
+    ExportedLayerContentState contentState { ExportedLayerContentState::Embedder }; // hole: who draws its content
+    uint64_t content { 0 }; // hole: the content frame drawn in it, 0: none
 };
 
 // As WPEBufferLayerBlend.

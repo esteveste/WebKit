@@ -103,6 +103,9 @@ struct SkiaHoleContents {
 struct SkiaHoleContentRegistry {
     HashMap<uint64_t, SkiaHoleContents> holes;
     HashSet<uint64_t> shown;
+    // The newest serial given, for any hole: a composite has every frame up
+    // to it.
+    uint64_t seen { 0 };
 };
 
 // For the length of a composite on this thread: the registry its layers
@@ -116,6 +119,9 @@ public:
 
     static SkiaHoleContents* contents(uint64_t holeID);
     static void shown(uint64_t holeID);
+    // The newest serial this composite has been given (its table's
+    // contents_seen).
+    static uint64_t seen();
 
 private:
     SkiaHoleContentRegistry* m_previous;

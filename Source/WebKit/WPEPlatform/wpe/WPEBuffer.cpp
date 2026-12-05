@@ -67,6 +67,7 @@ struct WPEBufferLayerTable {
     Vector<Vector<WPEBufferLayerBackdrop>> backdrops;
     Vector<CString> names;
     guint64 stamp { 0 };
+    guint64 contentsSeen { 0 };
 
     template<typename T> static void copy(const T*& array, size_t count, Vector<Vector<T>>& copies)
     {
@@ -479,6 +480,8 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
  * @groups: (array length=n_groups) (nullable): the groups they are in
  * @n_groups: the number of @groups
  * @stamp: the page's stamp on the frame (wpe_buffer_get_layers_stamp()), or 0
+ * @contents_seen: the newest content frame the page had been given for any
+ *   hole when it composited the frame (wpe_buffer_get_layers_contents_seen())
  *
  * Set the layers of the frame @buffer holds: what the page painted apart
  * into it, and where it left room for the embedder's content, with the
@@ -487,7 +490,7 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
  * them replaces the previous ones, so a buffer never carries an older
  * frame's.
  */
-void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount, const WPEBufferLayerGroup* groups, guint groupsCount, guint64 stamp)
+void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount, const WPEBufferLayerGroup* groups, guint groupsCount, guint64 stamp, guint64 contentsSeen)
 {
     g_return_if_fail(WPE_IS_BUFFER(buffer));
     g_return_if_fail(layers || !layersCount);
@@ -495,6 +498,7 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
 
     WPEBufferLayerTable table;
     table.stamp = stamp;
+    table.contentsSeen = contentsSeen;
     if (layersCount)
         table.layers = Vector<WPEBufferLayer>(unsafeMakeSpan(layers, layersCount));
     for (auto& layer : table.layers) {
@@ -569,6 +573,25 @@ guint64 wpe_buffer_get_layers_stamp(WPEBuffer* buffer)
     g_return_val_if_fail(WPE_IS_BUFFER(buffer), 0);
 
     return buffer->priv->layers.stamp;
+}
+
+/**
+ * wpe_buffer_get_layers_contents_seen:
+ * @buffer: a #WPEBuffer
+ *
+ * Get the serial of the newest content frame the page had been given for any
+ * of its holes (wpe_view_set_hole_content()) when it composited the frame
+ * @buffer holds. A content frame with a newer serial is not in this frame,
+ * whatever its holes say; one with this serial or an older one that a hole
+ * shows is (#WPEBufferLayer's @content_state and @content).
+ *
+ * Returns: the serial, or 0 for none
+ */
+guint64 wpe_buffer_get_layers_contents_seen(WPEBuffer* buffer)
+{
+    g_return_val_if_fail(WPE_IS_BUFFER(buffer), 0);
+
+    return buffer->priv->layers.contentsSeen;
 }
 
 /**

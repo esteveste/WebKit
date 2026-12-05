@@ -80,6 +80,13 @@ header: "ExportedLayer.h"
     Page
 }
 
+[CustomHeader] enum class WebKit::ExportedLayerContentState : uint8_t {
+    Embedder,
+    Wanted,
+    Drawn,
+    Unmatched
+}
+
 [CustomHeader] struct WebKit::ExportedLayer {
     uint64_t id;
     CString name;
@@ -101,6 +108,8 @@ header: "ExportedLayer.h"
     Vector<WebCore::IntRect> moveInput;
     std::optional<WebKit::ExportedLayerBackdrop> backdrop;
     std::optional<WebKit::ExportedLayerImage> image;
+    WebKit::ExportedLayerContentState contentState;
+    uint64_t content;
 }
 
 [CustomHeader] enum class WebKit::ExportedLayerBlend : uint8_t {
@@ -127,4 +136,5 @@ struct WebKit::ExportedLayerTable {
     Vector<WebKit::ExportedLayer> layers;
     Vector<WebKit::ExportedLayerGroup> groups;
     uint64_t stamp;
+    uint64_t contentsSeen;
 }

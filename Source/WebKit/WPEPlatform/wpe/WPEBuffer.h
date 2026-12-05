@@ -91,12 +91,14 @@ WPE_API void        wpe_buffer_set_layers           (WPEBuffer                  
                                                      guint                       n_layers,
                                                      const WPEBufferLayerGroup  *groups,
                                                      guint                       n_groups,
-                                                     guint64                     stamp);
+                                                     guint64                     stamp,
+                                                     guint64                     contents_seen);
 WPE_API const WPEBufferLayer *wpe_buffer_get_layers (WPEBuffer                  *buffer,
                                                      guint                      *n_layers,
                                                      const WPEBufferLayerGroup **groups,
                                                      guint                      *n_groups);
 WPE_API guint64     wpe_buffer_get_layers_stamp     (WPEBuffer                  *buffer);
+WPE_API guint64     wpe_buffer_get_layers_contents_seen (WPEBuffer              *buffer);
 WPE_API guint       wpe_buffer_get_layers_version   (void);
 
 G_END_DECLS

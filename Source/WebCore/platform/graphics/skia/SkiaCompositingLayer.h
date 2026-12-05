@@ -243,6 +243,11 @@ public:
         // pixels.
         FloatSize request;
         std::optional<FloatSize> natural;
+        // Hole (#168): who draws its content (WPEBufferLayerContentState), and
+        // the embedder's content frame its paint draws (0: none).
+        enum class ContentState : uint8_t { Embedder, Wanted, Drawn, Unmatched };
+        ContentState contentState { ContentState::Embedder };
+        uint64_t content { 0 };
         // Contents: what it paints, filter outsets included (bounds), as the
         // parts stored: the bands around its hole (E1-H), else its bounds; of
         // a segment that paints after a hole, what its layers cover.
