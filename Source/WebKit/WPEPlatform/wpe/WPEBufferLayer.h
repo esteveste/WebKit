@@ -394,7 +394,9 @@ typedef enum {
  * behind it at that point. It is split the same way at a background fixed to
  * the page in it (@has_image), and after a hole, so what it paints above the
  * hole is a layer above it. The holes in it come after the layer painted
- * before them. Each plane of a 3D rendering context in an export that holds
+ * before them. It is split the same way after every hole for its input
+ * alone: a later layer of its @id with no @parts, whose @input is what it
+ * paints after that hole. Each plane of a 3D rendering context in an export that holds
  * one of these, or that the export establishes, is layers of its own, each
  * with its own @transform, in the order the planes are painted in. Those have
  * no @rect: it is the export's own layers'.

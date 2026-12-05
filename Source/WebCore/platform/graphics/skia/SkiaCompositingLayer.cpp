@@ -1906,6 +1906,23 @@ struct SkiaCompositingLayer::ExportSegments {
     bool broken { false };
     // Glass that reads only its export's pixels, from more than its part.
     bool backdropBroken { false };
+    // #168 (F1, e6-step2.md Part B): the input runs, what is painted between
+    // two holes the embedder routes the pointer to (or split 3D rendering
+    // contexts), handed or composited; and each (segment, run) met, in paint
+    // order (both only grow along it). Each is an entry, its input that run's.
+    unsigned runs { 0 };
+    Vector<std::pair<unsigned, unsigned>> pairs { { 0, 0 } };
+    // A 3D rendering context painted whole whose plane is painted on both
+    // sides of a hole: its input has no one run.
+    bool orderBroken { false };
+    // A 3D rendering context in it split or painted whole since the last
+    // paint (a hole in it became composited): its planes are placed again.
+    bool splitsChanged { false };
+    void met()
+    {
+        if (pairs.last() != std::pair { last, runs })
+            pairs.append({ last, runs });
+    }
 };
 
 // Each layer under a paint root is given the segment its own content is in
@@ -1918,9 +1935,12 @@ void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, std::o
     m_exportStartsGlass = !isRoot && m_backdrop.filter && !backdropRootEntries;
     // A 3D rendering context with nothing of the embedder's in it is painted
     // whole, in the pixels of what it is in.
-    m_exportSplits3D = !isRoot && m_preserves3D && !isLeafOf3DRenderingContext() && hasExportBoundaryInSubtree(!!backdropRootEntries);
+    const bool splits3D = !isRoot && m_preserves3D && !isLeafOf3DRenderingContext() && hasExportBoundaryInSubtree(!!backdropRootEntries);
+    segments.splitsChanged |= splits3D != std::exchange(m_exportSplits3D, splits3D);
     if (m_exportSplits3D) {
         m_exportSegment = m_exportSegmentLast = segments.last;
+        m_exportInputRun = segments.runs++;
+        segments.met();
         ++segments.entries;
         segments.pending = true;
         segments.afterHole = true;
@@ -1930,25 +1950,100 @@ void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, std::o
     // A group effect starts a segment whole, not at what is in it.
     const bool isGroup = isRoot ? appliesGroupEffect() : this->isGroup();
     const bool startsWhole = isGroup || m_preserves3D;
+    // Pixels alone start one: what takes the pointer after a hole is in an
+    // input run of the segment it is in (#168, F1).
     if (!isRoot && (m_exportStartsGlass || m_exportFixedImagePaint
-        || (segments.pending && (startsWhole ? hasVisibleContentInSubtree() || takesInputInSubtree()
-            : (isOwnContentVisible() && (hasVisualContent() || m_backdrop.filter)) || (m_visible && !m_exportHoleID && !m_exportInput.isEmpty()))))) {
+        || (segments.pending && (startsWhole ? hasVisibleContentInSubtree() : isOwnContentVisible() && (hasVisualContent() || m_backdrop.filter))))) {
         segments.starts.append({ this, segments.afterHole });
         ++segments.last;
         ++segments.entries;
         segments.pending = false;
+        segments.met();
     }
     const unsigned entries = segments.entries;
     if (m_backdrop.filter && backdropRootEntries && *backdropRootEntries != entries)
         segments.backdropBroken = true;
     m_exportSegment = segments.last;
+    m_exportInputRun = segments.runs;
     if (isEmbedderHole())
         segments.pending = segments.afterHole = true;
+    if (m_exportHoleID && !m_exportHoleIsPicture) {
+        ++segments.runs;
+        segments.met();
+    }
     for (auto& child : m_children)
         child->assignExportSegments(segments, m_isBackdropRoot ? std::optional { entries } : backdropRootEntries, false);
+    // A 3D rendering context painted whole: in the order of its planes.
+    if (m_preserves3D && !(m_parent && m_parent->m_preserves3D) && segments.runs != m_exportInputRun)
+        assignExportInputRunsIn3D(segments, m_exportInputRun);
     m_exportSegmentLast = segments.last;
     if (isGroup && segments.entries != entries)
         segments.broken = true;
+}
+
+// #168 (F1, e6-step2.md Part B §3): the input runs of a 3D rendering context
+// painted whole (it holds no hole the embedder draws, so no segment starts in
+// it) that holds a hole the page composites: in the order its planes are
+// painted in (the depth sort, as collectExported3DRenderingContext() lists
+// split ones, on the page), not the tree's. Planes that paint nothing come
+// first, as there.
+// A plane painted in pieces on both sides of a hole has no one run: said.
+void SkiaCompositingLayer::assignExportInputRunsIn3D(ExportSegments& segments, unsigned firstRun)
+{
+    const unsigned lastRun = segments.runs;
+    Vector<SkiaCompositingLayer3DRenderingContext::Layer> layers;
+    collect3DRenderingContextLayers(layers, PlaneSpace::Page);
+    Vector<SkiaCompositingLayer*> painted;
+    SkiaCompositingLayer3DRenderingContext::paint(WTF::move(layers), [&](SkiaCompositingLayer& layer, std::optional<SkPath>) {
+        painted.append(&layer);
+    });
+    segments.runs = firstRun;
+    // A plane: one that preserves 3D, its own content; a leaf, its subtree.
+    auto assign = [&](auto& self, SkiaCompositingLayer& layer, bool subtree) -> void {
+        layer.m_exportInputRun = segments.runs;
+        if (layer.m_exportHoleID && !layer.m_exportHoleIsPicture)
+            ++segments.runs;
+        if (subtree) {
+            for (auto& child : layer.m_children)
+                self(self, child.get(), true);
+        }
+    };
+    auto unpainted = [&](auto& self, SkiaCompositingLayer& layer) -> void {
+        if (!painted.contains(&layer))
+            assign(assign, layer, !layer.m_preserves3D);
+        if (layer.m_preserves3D) {
+            for (auto& child : layer.m_children)
+                self(self, child.get());
+        }
+    };
+    unpainted(unpainted, *this);
+    // Each plane at its last piece. Crossed: painted on both sides of a hole
+    // (the run changed since its first piece), or a hole painted on both
+    // sides of another plane (its pieces not one after the other).
+    struct Pieces {
+        size_t first { 0 };
+        size_t last { 0 };
+        size_t count { 0 };
+    };
+    HashMap<SkiaCompositingLayer*, Pieces> pieces;
+    for (size_t i = 0; i < painted.size(); ++i) {
+        auto result = pieces.add(painted[i], Pieces { i, i, 0 });
+        result.iterator->value.last = i;
+        ++result.iterator->value.count;
+    }
+    Vector<unsigned> runAt;
+    for (size_t i = 0; i < painted.size(); ++i) {
+        runAt.append(segments.runs);
+        auto* plane = painted[i];
+        const auto& planePieces = pieces.find(plane)->value;
+        if (i != planePieces.last)
+            continue;
+        const bool isHole = plane->m_preserves3D ? plane->m_exportHoleID && !plane->m_exportHoleIsPicture : plane->holdsHoleInSubtree();
+        if (runAt[planePieces.first] != segments.runs || (isHole && planePieces.last - planePieces.first + 1 != planePieces.count))
+            segments.orderBroken = true;
+        assign(assign, *plane, !plane->m_preserves3D);
+    }
+    ASSERT_UNUSED(lastRun, segments.runs == lastRun);
 }
 
 // Bruma (webkit-layers step 4): what the walk has met so far, in paint order.
@@ -2083,6 +2178,19 @@ bool SkiaCompositingLayer::takesInputInSubtree() const
         return true;
     return std::ranges::any_of(m_children, [](const auto& child) {
         return child->takesInputInSubtree();
+    });
+}
+
+// #168 (F2): whether a hole the embedder routes the pointer to is in it, it
+// included, shown or not (an opacity of 0 takes the pointer, as on the web).
+bool SkiaCompositingLayer::holdsHoleInSubtree() const
+{
+    if (hidesSubtree())
+        return false;
+    if (m_exportHoleID && !m_exportHoleIsPicture)
+        return true;
+    return std::ranges::any_of(m_children, [](const auto& child) {
+        return child->holdsHoleInSubtree();
     });
 }
 
@@ -2755,8 +2863,10 @@ void SkiaCompositingLayer::collectExported3DRenderingContext(Vector<Exported>& e
     }
     // Split in an export, they come after the segment it is in.
     if (ancestry.inExport) {
-        for (size_t i = first; i < exported.size(); ++i)
+        for (size_t i = first; i < exported.size(); ++i) {
             exported[i].after = m_exportSegment;
+            exported[i].afterRun = m_exportInputRun;
+        }
     }
 }
 
@@ -2932,6 +3042,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         hole.id = m_exportHoleID;
         hole.layer = this;
         hole.after = isPaintRoot ? 0 : m_exportSegment;
+        hole.afterRun = isPaintRoot ? 0 : m_exportInputRun;
         hole.opacity = own.opacity;
         hole.group = own.group;
         hole.hidden = ownHidden;
@@ -3008,11 +3119,12 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
 
     // An overlay too transparent to be painted has no pixels; one that paints
     // nothing and takes no pointer (an empty layer) is left to the page,
-    // where it paints nothing either.
+    // where it paints nothing either. One that holds a hole the page
+    // composites is kept, so its hole is (#168, F2).
     const bool hasPixels = !automatic || !own.transparent;
-    if (automatic && (!hasPixels || exportedRegion(std::nullopt).isEmpty())) {
+    if (automatic && (!hasPixels || exportedRegion(std::nullopt).isEmpty()) && !(selfOnly == ExportSelfOnly::Yes ? m_exportHoleID && !m_exportHoleIsPicture : holdsHoleInSubtree())) {
         Region input;
-        collectExportInput(input, std::nullopt, std::nullopt, true);
+        collectExportInput(input, std::nullopt, std::nullopt, std::nullopt, true);
         if (input.isEmpty()) {
             m_autoExported = false;
             m_ownContentApart = false;
@@ -3057,9 +3169,11 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     // Its segments (one, unless something is drawn between them).
     ExportSegments segments;
     if (selfOnly == ExportSelfOnly::Yes)
-        m_exportSegment = m_exportSegmentLast = 0;
+        m_exportSegment = m_exportSegmentLast = m_exportInputRun = 0;
     else
         assignExportSegments(segments, std::nullopt, true);
+    if (segments.splitsChanged)
+        enterExport(deviceScale);
     Vector<std::optional<Exported::Backdrop>> glass(segments.last);
     Vector<std::optional<Exported::FixedImage>> images(segments.last);
     ExportAncestry::Cut cut;
@@ -3113,6 +3227,8 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         entry.unrepresented.add(Unrepresented::Group);
     if (segments.backdropBroken)
         entry.unrepresented.add(Unrepresented::Backdrop);
+    if (segments.orderBroken)
+        entry.unrepresented.add(Unrepresented::Order);
 
     // Each segment: the same layer, its pixels and its input what that
     // segment paints, its glass or fixed background what starts it. The parts
@@ -3137,33 +3253,46 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     }
     for (auto& segment : entries) {
         const auto which = entry.segmented ? std::optional { segment.segment } : std::nullopt;
-        if (!segment.hidden) {
-            if (hasPixels) {
-                const auto region = exportedRegion(which);
-                segment.bounds = region.bounds();
-                if (segment.segment && segments.starts[segment.segment - 1].afterHole)
-                    segment.parts = separateRects(region);
-                else
-                    segment.parts = exportedParts(segment.bounds, cut.around);
-            }
-            Region input;
-            collectExportInput(input, which, std::nullopt, true);
-            segment.input = input.rects();
+        if (!segment.hidden && hasPixels) {
+            const auto region = exportedRegion(which);
+            segment.bounds = region.bounds();
+            if (segment.segment && segments.starts[segment.segment - 1].afterHole)
+                segment.parts = separateRects(region);
+            else
+                segment.parts = exportedParts(segment.bounds, cut.around);
         }
         segment.damage = exportedDamage(segment.bounds, which);
     }
     if (m_exportRectTrackers.size() > segments.last + 1)
         m_exportRectTrackers.shrink(segments.last + 1);
 
-    // In paint order: each segment, then what is painted after it. The
-    // export's first entry is always there; others only with something to
-    // draw or press, or say.
-    for (auto& segment : entries) {
-        const auto s = segment.segment;
-        if ((!s && !ancestry.isPlane) || !segment.parts.isEmpty() || !segment.input.isEmpty() || segment.backdrop || segment.fixedImage)
-            exported.append(WTF::move(segment));
+    // In paint order: each segment for each input run in it (#168, F1), the
+    // first with its pixels, a later one its input alone, then what is
+    // painted after that run. The export's first entry is always there;
+    // others only with something to draw or press, or say.
+    std::optional<unsigned> segmentMet;
+    Exported inputOnly;
+    for (auto [s, run] : segments.pairs) {
+        auto& segment = entries[s];
+        Region input;
+        if (!segment.hidden)
+            collectExportInput(input, entry.segmented ? std::optional { s } : std::nullopt, segments.runs ? std::optional { run } : std::nullopt, std::nullopt, true);
+        if (segmentMet != s) {
+            segmentMet = s;
+            inputOnly = segment;
+            inputOnly.parts = { };
+            inputOnly.bounds = { };
+            inputOnly.backdrop = std::nullopt;
+            inputOnly.fixedImage = std::nullopt;
+            segment.input = input.rects();
+            if ((!s && !ancestry.isPlane) || !segment.parts.isEmpty() || !segment.input.isEmpty() || segment.backdrop || segment.fixedImage)
+                exported.append(WTF::move(segment));
+        } else if (!input.isEmpty()) {
+            exported.append(inputOnly);
+            exported.last().input = input.rects();
+        }
         for (auto& item : inside) {
-            if (item.layer && item.after == s)
+            if (item.layer && item.after == s && item.afterRun == run)
                 exported.append(WTF::move(item));
         }
     }
@@ -3298,22 +3427,22 @@ static void uniteInPath(Region& input, Region& region, const SkPath& path, const
 // scrolling tree reads, whatever is drawn: a transparent element takes the
 // pointer as on the page, a hidden back face turned away does not. A hole's
 // is its own.
-void SkiaCompositingLayer::collectExportInput(Region& input, std::optional<unsigned> segment, const std::optional<FloatRect>& clip, bool isRoot) const
+void SkiaCompositingLayer::collectExportInput(Region& input, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const
 {
     if (hidesSubtree() || !inExportSegment(segment) || (!isRoot && m_exportSplits3D))
         return;
     if (const bool ownContentAlone = isRoot && paintsOwnContentAlone(); !ownContentAlone && m_mask && m_mask->m_clipPath) {
         Region inPath;
-        collectExportInputInside(inPath, segment, clip, isRoot);
+        collectExportInputInside(inPath, segment, run, clip, isRoot);
         uniteInPath(input, inPath, *m_mask->m_clipPath, onPlane(m_mask->paintTransform()));
     } else
-        collectExportInputInside(input, segment, clip, isRoot);
+        collectExportInputInside(input, segment, run, clip, isRoot);
 }
 
-void SkiaCompositingLayer::collectExportInputInside(Region& input, std::optional<unsigned> segment, const std::optional<FloatRect>& clip, bool isRoot) const
+void SkiaCompositingLayer::collectExportInputInside(Region& input, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const
 {
     auto matrix = onPlane(paintTransform());
-    if (m_visible && !m_exportHoleID && (!segment || m_exportSegment == *segment)) {
+    if (m_visible && !m_exportHoleID && (!segment || m_exportSegment == *segment) && (!run || m_exportInputRun == *run)) {
         for (const auto& rect : m_exportInput) {
             auto mapped = matrix.mapRect(FloatRect(rect));
             if (clip)
@@ -3333,12 +3462,12 @@ void SkiaCompositingLayer::collectExportInputInside(Region& input, std::optional
     }
     if (m_preserves3D || !m_contentsRectClipsDescendants || !m_contentsClippingRect.hasNonZeroRadii()) {
         for (const auto& child : m_children)
-            child->collectExportInput(input, segment, childClip, false);
+            child->collectExportInput(input, segment, run, childClip, false);
         return;
     }
     Region inCorners;
     for (const auto& child : m_children)
-        child->collectExportInput(inCorners, segment, childClip, false);
+        child->collectExportInput(inCorners, segment, run, childClip, false);
     uniteInPath(input, inCorners, SkPath::RRect(SkRRect(m_contentsClippingRect)), matrix);
 }
 

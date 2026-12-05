@@ -210,8 +210,9 @@ public:
         unsigned segment { 0 };
         bool segmented { false };
         // In the walk, for what is in a paint root: the segment it paints
-        // after.
+        // after, and the input run (#168, F1).
         unsigned after { 0 };
+        unsigned afterRun { 0 };
         // Not drawn, and takes no pointer (an opacity of 0 takes it): hidden
         // by visibility (a hole), by its back face, or by a flat one it is
         // in, or edge-on. It keeps its place in the order; contents have no
@@ -388,6 +389,7 @@ private:
     bool hasExportInSubtree() const;
     bool hasExportBoundaryInSubtree(bool contained) const;
     bool takesInputInSubtree() const;
+    bool holdsHoleInSubtree() const;
     bool exportsOwnContentAlone(const ExportAncestry&, const ExportWalk&) const;
     bool isExportGroup(const ExportAncestry&, bool isRoot) const;
     // Bruma (sdk-mirror.md 10.5, D12): the one blend mode a group carries.
@@ -416,6 +418,7 @@ private:
     static bool foldGlassClips(Exported::Backdrop&, ExportClipSpan innerClips, ExportClipPathSpan innerClipPaths, const TransformationMatrix& exportToPixels);
     struct ExportSegments;
     void assignExportSegments(ExportSegments&, std::optional<unsigned> backdropRootEntries, bool isRoot);
+    void assignExportInputRunsIn3D(ExportSegments&, unsigned firstRun);
     std::optional<FloatRect> exportCutAround(const ExportAncestry& withSelf) const;
     Region exportedRegion(std::optional<unsigned> segment);
     Vector<IntRect, 4> exportedParts(const IntRect& bounds, const std::optional<FloatRect>& hole);
@@ -423,8 +426,8 @@ private:
     std::optional<Damage> exportedDamage(const IntRect& bounds, std::optional<unsigned> segment);
     bool inExportSegment(std::optional<unsigned> segment) const { return !segment || (*segment >= m_exportSegment && *segment <= m_exportSegmentLast); }
     bool exportChildrenChanged() const;
-    void collectExportInput(Region&, std::optional<unsigned> segment, const std::optional<FloatRect>& clip, bool isRoot) const;
-    void collectExportInputInside(Region&, std::optional<unsigned> segment, const std::optional<FloatRect>& clip, bool isRoot) const;
+    void collectExportInput(Region&, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const;
+    void collectExportInputInside(Region&, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const;
     void enterExport(float deviceScale);
     void placeInExport(TransformationMatrix anchored, bool isRoot);
     void leaveExport();
@@ -726,6 +729,7 @@ private:
     // in, and the last one its subtree reaches (in paint order).
     unsigned m_exportSegment { 0 };
     unsigned m_exportSegmentLast { 0 };
+    unsigned m_exportInputRun { 0 }; // #168 (F1): the input run its own content is in
     std::optional<FloatRect> m_exportBox; // Bruma (webkit-layers X3)
     std::optional<FloatRoundedRect> m_clipShape; // Bruma (webkit-layers step 2)
     Vector<IntRect, 1> m_exportInput;
