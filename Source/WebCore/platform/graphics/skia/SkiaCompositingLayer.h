@@ -132,7 +132,8 @@ public:
         m_exportHoleNatural = natural;
     }
     // #168: a hole with an embedder's content composited here is not the
-    // embedder's to draw.
+    // embedder's to draw: one with an effect the embedder does not draw
+    // (markCompositedHoles()) that has content.
     bool isEmbedderHole() const { return m_exportHoleID && !holeContents(); }
     // On a clip-path's mask layer: the rect, rounded rect or ellipse its path
     // was built from, if it was (the table says those as clips, not paths).
@@ -329,6 +330,8 @@ public:
     // at the same time, so it paints what was planned). `deviceScale`: the
     // page's device scale.
     void collectExportedLayers(Vector<Exported>&, Vector<ExportedGroup>&, float deviceScale);
+    // #168 (K4): which holes the page composites, before the walk lays them out.
+    void markCompositedHoles(OptionSet<Exported::Unrepresented> above);
     // Paints this layer and its subtree (its own content alone if it
     // preserves 3D) in its own pixels, without its own opacity, into the
     // canvas: of a segmented one, only what `segment` holds.
@@ -703,6 +706,7 @@ private:
     FloatRect m_exportSaveRect;
     bool m_exportHoleIsPicture { false };
     uint64_t m_holeContentSerial { 0 }; // #168: the content frame its paint drew last
+    OptionSet<Exported::Unrepresented> m_holeEffects; // #168 (K4): why the page composites its hole (none: it does not)
     uint64_t m_exportBackdropID { 0 }; // Bruma (webkit-layers step 5)
     std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
     FloatRect m_exportFixedImageTile;

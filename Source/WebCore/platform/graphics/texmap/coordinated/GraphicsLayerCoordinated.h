@@ -50,8 +50,8 @@ public:
 
     // Bruma (webkit-layers E1): hand this layer to the embedder (0: not
     // exported). E1-H: a descendant marked as its hole is where the
-    // embedder's window shows through, so that part is neither tiled nor
-    // exported.
+    // embedder's window shows through, so that part is not exported (it is
+    // tiled: the page may composite the window there, #168).
     void setExportID(uint64_t);
     uint64_t exportID() const { return m_exportID; }
     // Step 2: a place for the embedder's content (a window), with where the
@@ -237,7 +237,6 @@ private:
     bool isInExport() const;
     bool updateBackingStoresIfNeeded();
     bool updateBackingStoreIfNeeded();
-    std::optional<FloatRect> exportHoleRect() const; // Bruma (webkit-layers E1-H)
 
     const Ref<CoordinatedPlatformLayer> m_platformLayer;
     uint64_t m_exportID { 0 }; // Bruma (webkit-layers E1)

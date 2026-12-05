@@ -71,10 +71,11 @@ Ref<SkiaCompositingLayer> SkiaCompositingLayer::create()
 
 SkiaCompositingLayer::~SkiaCompositingLayer() = default;
 
-// #168: its hole's embedder content, if it has any (a picture's is the embedder's).
+// #168: its hole's embedder content, if it has any and the page composites
+// its hole (a picture's is the embedder's).
 SkiaHoleContents* SkiaCompositingLayer::holeContents() const
 {
-    auto* contents = m_exportHoleIsPicture ? nullptr : SkiaHoleContentScope::contents(m_exportHoleID);
+    auto* contents = m_exportHoleIsPicture || m_holeEffects.isEmpty() ? nullptr : SkiaHoleContentScope::contents(m_exportHoleID);
     return contents && contents->current ? contents : nullptr;
 }
 
@@ -2007,6 +2008,7 @@ void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vec
 {
     m_exportPlanTime = MonotonicTime::now();
     computeTransformsAndAnimations({ }, { }, *m_exportPlanTime);
+    markCompositedHoles({ });
     ExportWalk walk;
     walk.groups = &groups;
     walk.root = this;
@@ -2018,6 +2020,35 @@ void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vec
         if (walk.holesShown.containsIf([&](const auto& hole) { return hole.covered && hole.layer == entry.layer.get(); }))
             entry.unrepresented.add(Exported::Unrepresented::Order);
     }
+}
+
+// #168 (K4, e6-step2.md §5): the paint decides who draws a window. The page
+// composites a hole when anything applies to it beyond what the embedder
+// draws of a hole (its transform, opacity, clips and hidden): a filter, a
+// mask image, a blend mode or a reflection, on it or on an ancestor (an
+// ancestor's group effect too), as a browser's compositor takes a video
+// out of its overlay candidates. Known before the walk, which lays a hole
+// out as the page's content or as the embedder's by it.
+void SkiaCompositingLayer::markCompositedHoles(OptionSet<Exported::Unrepresented> above)
+{
+    using Unrepresented = Exported::Unrepresented;
+    auto effects = above;
+    if (filter())
+        effects.add(Unrepresented::Filter);
+    if (m_mask && !m_mask->m_clipPath)
+        effects.add(Unrepresented::Mask);
+    if (m_blendMode)
+        effects.add(Unrepresented::Blend);
+    if (m_replica)
+        effects.add(Unrepresented::Reflection);
+    if (m_exportHoleID && !m_exportHoleIsPicture && m_holeEffects != effects) {
+        const bool wasEmbedder = isEmbedderHole();
+        m_holeEffects = effects;
+        if (isEmbedderHole() != wasEmbedder)
+            damageWholeLayer();
+    }
+    for (auto& child : m_children)
+        child->markCompositedHoles(effects);
 }
 
 // Whether it or a layer of its subtree is marked as an export or a hole.
@@ -2077,7 +2108,7 @@ bool SkiaCompositingLayer::exportsOwnContentAlone(const ExportAncestry& ancestry
     // entry is the last, what stays is drawn after the holes before it.
     const bool inGroup = walk.apartFromPage(ancestry.group);
     const bool afterHole = walk.afterHole && !walk.inPageAtItsPlace(ancestry.group);
-    if ((!afterHole && !inGroup) || m_preserves3D || m_exportID || m_exportHoleID || ancestry.inExport || ancestry.hidden || hidesSubtree() || (m_isExportGroup ? appliesUnexportedGroupEffect() : isGroup()))
+    if ((!afterHole && !inGroup) || m_preserves3D || m_exportID || isEmbedderHole() || ancestry.inExport || ancestry.hidden || hidesSubtree() || (m_isExportGroup ? appliesUnexportedGroupEffect() : isGroup()))
         return false;
     if (!hasExportInSubtree() && !hasBackdropReachingOut())
         return false;
@@ -2660,7 +2691,7 @@ void SkiaCompositingLayer::collectExported3DRenderingContext(Vector<Exported>& e
         }
         if (layer.m_preserves3D) {
             const bool marked = layer.m_exportID && !ancestry.inExport;
-            const bool moved = marked || ancestry.inExport || layer.m_exportHoleID;
+            const bool moved = marked || ancestry.inExport || layer.isEmbedderHole();
             auto forChildren = layer.exportAncestryOfChildren(layer.exportAncestryWithSelf(ancestry, moved), moved);
             if (marked)
                 forChildren.inExport = &layer;
@@ -2790,7 +2821,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     const bool marked = m_exportID && !ancestry.inExport;
     // In an opacity group the page's own area is not in, anywhere: nothing
     // of it stays in the page.
-    const bool canBeOverlay = ((walk.afterHole && !walk.inPageAtItsPlace(ancestry.group)) || walk.apartFromPage(ancestry.group)) && !ancestry.inExport && !ancestry.hidden && !m_exportID && !m_exportHoleID;
+    const bool canBeOverlay = ((walk.afterHole && !walk.inPageAtItsPlace(ancestry.group)) || walk.apartFromPage(ancestry.group)) && !ancestry.inExport && !ancestry.hidden && !m_exportID && !isEmbedderHole();
     bool automatic = false;
     // Before every hole, a group's input alone stays the page's: nothing is
     // in front of it there.
@@ -2824,7 +2855,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     // entry of its own, its pixels painted without the group's effects
     // (which are the embedder's, on the group's picture). Under a captured
     // root this keeps the page's buffer its size for the transition.
-    if (!walk.pageGroup && !isPaintRoot && !ancestry.inExport && !ancestry.hidden && !ancestry.transparent && !m_exportHoleID && hasVisiblePaintableContent() && isVisible()) {
+    if (!walk.pageGroup && !isPaintRoot && !ancestry.inExport && !ancestry.hidden && !ancestry.transparent && !isEmbedderHole() && hasVisiblePaintableContent() && isVisible()) {
         walk.pageGroup = ancestry.group;
         if (ancestry.group) {
             walk.pageEntry = exported.size();
@@ -2844,7 +2875,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             leaveExport();
     }
     // What is in a layer whose own content is apart does not move with that.
-    const bool moved = marked || (automatic && !flatOwnContent) || ancestry.inExport || m_exportHoleID;
+    const bool moved = marked || (automatic && !flatOwnContent) || ancestry.inExport || isEmbedderHole();
     const auto own = exportAncestryWithSelf(ancestry, moved);
     // Neither the backdrop-filter nor the fixed background of a hidden
     // element in an export is drawn, in its pixels or by the embedder (nor
@@ -2923,9 +2954,9 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         if (!hole.hidden)
             SkiaHoleContentScope::shown(m_exportHoleID);
         // #168: with an embedder's content it is painted here, in the unit
-        // it is in, with every effect on it: nothing is cut around it,
-        // nothing after it is over a window the embedder draws, and none of
-        // its effects is left to the embedder.
+        // it is in, with every effect on it: nothing is cut around it, and
+        // none of its effects is left to the embedder. Without, one the page
+        // would composite is laid out as the embedder's (WANTED).
         const bool embedder = isEmbedderHole();
         if (own.masked)
             hole.unrepresented.add(Unrepresented::Mask);
@@ -2936,15 +2967,19 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         if (own.reflected)
             hole.unrepresented.add(Unrepresented::Reflection);
         if (!embedder) {
-            hole.unrepresented = { };
+            // Why it does, for the embedder to report: it draws none of them.
+            hole.unrepresented = m_holeEffects;
             // What its paint draws: the frame chosen for this layout, or none.
             auto* content = holeContents()->choose(m_exportHoleNatural);
             hole.contentState = content ? Exported::ContentState::Drawn : Exported::ContentState::Unmatched;
             hole.content = content ? content->serial() : 0;
-        }
-        if (!hole.hidden && embedder) {
+        } else if (!m_holeEffects.isEmpty())
+            hole.contentState = Exported::ContentState::Wanted;
+        if (!hole.hidden) {
             // What of the content shows (a replaced element's content larger
-            // than its box is clipped to it).
+            // than its box is clipped to it). Composited, it is still over
+            // the page's own area in an export, and the embedder routes
+            // presses by where it is covered.
             auto shown = hole.rect;
             if (!m_exportHoleClip.rect().isEmpty())
                 shown.intersect(scaled(m_exportHoleClip.rect()));
@@ -2952,13 +2987,14 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             if (hole.clip)
                 shownOnPage.intersect(*hole.clip);
             walk.holesShown.append({ this, shownOnPage });
-            if (auto* cut = own.paintRoot.cut; cut && !isPaintRoot && !cut->met) {
+            if (auto* cut = own.paintRoot.cut; embedder && cut && !isPaintRoot && !cut->met) {
                 cut->met = true;
                 cut->around = exportCutAround(own);
             }
         }
         (isPaintRoot ? inside : exported).append(WTF::move(hole));
-        walk.afterHole |= embedder;
+        // What paints after it over it is an overlay, composited or not.
+        walk.afterHole = true;
     }
 
     auto forChildren = exportAncestryOfChildren(own, moved);

@@ -446,22 +446,16 @@ void CoordinatedPlatformLayer::setExportApart(bool apart)
     notifyCompositionRequired();
 }
 
-void CoordinatedPlatformLayer::setExportHoleRect(const std::optional<FloatRect>& rect, const std::optional<FloatRect>& box)
+void CoordinatedPlatformLayer::setExportBoxRect(const std::optional<FloatRect>& box)
 {
     assertIsMainThread();
-    bool holeChanged;
     {
         Locker locker { m_lock };
-        holeChanged = m_exportHoleRect != rect;
-        if (!holeChanged && m_exportBoxRect == box)
+        if (m_exportBoxRect == box)
             return;
-        m_exportHoleRect = rect;
         m_exportBoxRect = box;
         m_pendingChanges.add(Change::ExportID);
     }
-    // The tiles are laid out around the hole.
-    if (holeChanged)
-        m_needsTilesUpdate = true;
     notifyCompositionRequired();
 }
 
@@ -968,8 +962,6 @@ void CoordinatedPlatformLayer::updateBackingStore()
         contentsScale = m_contentsScale;
         contentsOpaque = m_contentsOpaque;
         backingStoreProxy = m_backingStoreProxy;
-        // Bruma (webkit-layers E1-H): no tiles inside an export's hole.
-        backingStoreProxy->setHole(m_exportID ? m_exportHoleRect : std::nullopt);
     }
 
     Damage damage(size, Damage::Mode::Rectangles);

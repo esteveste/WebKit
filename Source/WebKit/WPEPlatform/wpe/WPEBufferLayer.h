@@ -104,11 +104,15 @@ typedef enum {
 
 /**
  * WPEBufferLayerContentState:
- * @WPE_BUFFER_LAYER_CONTENT_EMBEDDER: the embedder draws the hole's content
- *   (it gave the hole none, wpe_view_set_hole_content())
- * @WPE_BUFFER_LAYER_CONTENT_WANTED: the page would composite the hole's
- *   content but has none; the hole is laid out as one the embedder draws.
- *   No frame has one yet
+ * @WPE_BUFFER_LAYER_CONTENT_EMBEDDER: the embedder draws the hole's content:
+ *   nothing applies to it beyond the hole's transform, opacity, clips and
+ *   hidden state. Content given to it (wpe_view_set_hole_content()) is not
+ *   drawn
+ * @WPE_BUFFER_LAYER_CONTENT_WANTED: something else applies to the hole (a
+ *   filter, a mask image, a blend mode or a reflection, on it or on an
+ *   ancestor), so the page would composite its content, but it has none; the
+ *   hole is laid out as one the embedder draws, and @unrepresented says what
+ *   the embedder would draw without
  * @WPE_BUFFER_LAYER_CONTENT_DRAWN: the page composited the embedder's content
  *   frame @content in the hole, with every effect on it: the embedder draws
  *   nothing there
@@ -332,7 +336,10 @@ typedef enum {
  *   of their children down to it, its own clip-path and its content's clip.
  *   For contents, those down to a plane of an export (the rest are in their
  *   pixels)
- * @unrepresented: a #WPEBufferLayerUnrepresented set
+ * @unrepresented: a #WPEBufferLayerUnrepresented set. For a hole whose
+ *   @content_state is %WPE_BUFFER_LAYER_CONTENT_DRAWN or
+ *   %WPE_BUFFER_LAYER_CONTENT_UNMATCHED, why the page composites it: the
+ *   effects on it or its ancestors, which the page draws
  * @rect: x, y, width, height in the layer's pixels: for contents, its
  *   element's border box (empty: none); for a hole or a picture, where the
  *   content or the picture goes
