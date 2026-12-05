@@ -63,6 +63,7 @@ platform/graphics/skia/SkiaCompositingLayer.cpp
 platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.cpp
 platform/graphics/skia/SkiaCompositingLayerFilters.cpp
 platform/graphics/skia/SkiaHoleContent.cpp @no-unify
+platform/graphics/skia/SkiaShadowNinePatch.cpp @no-unify
 platform/graphics/skia/SkiaCompositingLayerImageSetBatch.cpp
 platform/graphics/skia/SkiaCompositingLayerOverlapRegions.cpp
 platform/graphics/skia/SkiaGPUAtlas.cpp

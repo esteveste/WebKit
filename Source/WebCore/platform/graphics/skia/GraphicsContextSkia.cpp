@@ -43,6 +43,7 @@
 #include "SkiaImageAtlasLayoutBuilder.h"
 #include "SkiaPaintingEngine.h"
 #include "SkiaRecordingResult.h"
+#include "SkiaShadowNinePatch.h"
 #include "SkiaUtilities.h"
 #include <cmath>
 #include <ranges>
@@ -552,9 +553,11 @@ sk_sp<SkImageFilter> GraphicsContextSkia::createDropShadowFilterIfNeeded(ShadowS
 // image filter's drop shadow makes of it, without the offscreen layer of the
 // whole shape and its Gaussian passes, whose cost grows with the shape. On the
 // GPU Skia draws a blurred rounded rect from a small blurred corner, cached
-// and stretched (GrBlurUtils::MakeRRectBlur). Chromium draws its shadows so
-// (cc::DrawLooper). Only for a plain fill whose shadow follows the CTM: false
-// leaves the shadow to the image filter.
+// and stretched (GrBlurUtils::MakeRRectBlur), but only with four equal
+// circular corners: any other on the GPU is a nine-patch of our own
+// (SkiaShadowNinePatch). Chromium draws its shadows so (cc::DrawLooper). Only
+// for a plain fill whose shadow follows the CTM: false leaves the shadow to
+// the image filter.
 bool GraphicsContextSkia::drawOutsetShadowOfShape(const SkRRect& shape, const SkPaint& paint)
 {
     if (!hasDropShadow() || state().shadowsIgnoreTransforms())
@@ -568,9 +571,13 @@ bool GraphicsContextSkia::drawOutsetShadowOfShape(const SkRRect& shape, const Sk
     // The drop shadow is the source's alpha in the shadow's colour.
     SkPaint shadowPaint(paint);
     shadowPaint.setColor(SkColor(shadow->color.colorWithAlphaMultipliedBy(paint.getAlphaf())));
-    if (shadow->radius > 0)
+    auto shadowShape = shape.makeOffset(shadow->offset.width(), shadow->offset.height());
+    if (shadow->radius > 0) {
+        if (m_renderingMode == RenderingMode::Accelerated && SkiaShadowNinePatch::draw(m_canvas, shadowShape, shadow->radius / 2.0, shadowPaint))
+            return true;
         shadowPaint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, shadow->radius / 2.0));
-    m_canvas.drawRRect(shape.makeOffset(shadow->offset.width(), shadow->offset.height()), shadowPaint);
+    }
+    m_canvas.drawRRect(shadowShape, shadowPaint);
     return true;
 }
 
