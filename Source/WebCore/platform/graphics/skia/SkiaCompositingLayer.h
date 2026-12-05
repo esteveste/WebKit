@@ -220,6 +220,10 @@ public:
         bool hidden { false };
         // From its pixels to the page's device pixels, at this paint's time.
         TransformationMatrix transform;
+        // Bruma (#92): the corner of its rect in the page's device pixels,
+        // with the own transform of what the embedder moves (its export, or
+        // a hole in none) reduced to how far it moves its transform-origin.
+        FloatPoint place;
         // From the page's device pixels to its pixels, for what is outside
         // it (its clips).
         TransformationMatrix toPixels;
@@ -429,6 +433,7 @@ private:
     void collectExportInput(Region&, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const;
     void collectExportInputInside(Region&, std::optional<unsigned> segment, std::optional<unsigned> run, const std::optional<FloatRect>& clip, bool isRoot) const;
     void enterExport(float deviceScale);
+    FloatPoint exportedPlace(const TransformationMatrix& entryTransform, const TransformationMatrix& combined, const FloatPoint& corner, float deviceScale) const;
     void placeInExport(TransformationMatrix anchored, bool isRoot);
     void leaveExport();
     using ScopedFlush = SkiaCompositingLayerImageSetBatch::ScopedFlush;
@@ -781,6 +786,9 @@ private:
         // Bruma (#93): in an export, its matrix to the export's pixels, with
         // nothing of where the export is on the page.
         std::optional<TransformationMatrix> inExport;
+        // Bruma (#92): `combined` with its own transform reduced to how far
+        // it moves its transform-origin; unset when that is all it does.
+        std::optional<TransformationMatrix> placed;
     } m_transforms;
     // Bruma (#93): its matrix to what it is painted into: its export, if it
     // is in one, else the page.

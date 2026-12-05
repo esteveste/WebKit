@@ -45,7 +45,7 @@ G_BEGIN_DECLS
  * (wpe_buffer_get_layers_version()) before it reads any layers: with another
  * one, it would misread them.
  */
-#define WPE_BUFFER_LAYERS_VERSION 5
+#define WPE_BUFFER_LAYERS_VERSION 6
 
 /**
  * WPEBufferLayerUnrepresented:
@@ -319,9 +319,13 @@ typedef enum {
  *   scale) to the buffer's, in the order of CSS matrix3d(): a point (x, y)
  *   maps to ((x·m[0] + y·m[4] + m[12]) / w, (x·m[1] + y·m[5] + m[13]) / w),
  *   w = x·m[3] + y·m[7] + m[15]
- * @place: x, y in the buffer's pixels: the corner of the box of what the
- *   embedder may move on its own, with that element's transform reduced to
- *   how far it moves its transform-origin. Not filled yet
+ * @place: x, y in the buffer's pixels: the corner of @rect, through
+ *   @transform with the own transform of what the embedder may move on its
+ *   own (contents and the holes in it; a hole in none) reduced to how far it
+ *   moves its transform-origin. Left, top and translate move it; a turn or a
+ *   scale of that element does not, so an embedder that moves it by how far
+ *   @place moved turns it about its own origin. With no turn or scale of
+ *   its own, the corner @transform gives
  * @opacity: its opacity and its ancestors', multiplied, up to but not
  *   including its group's (not in its pixels)
  * @has_clip: whether @clip clips it

@@ -582,6 +582,12 @@ bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMa
 
         std::tie(m_transforms.combined, combinedForChildren) = transformsForSelfAndChildren(anchoredTransform(parentTransform, localTransform()));
         std::tie(m_transforms.futureCombined, futureCombinedForChildren) = transformsForSelfAndChildren(anchoredTransform(futureParentTransform, futureLocalTransform()));
+        // Bruma (#92): a turn or a scale of its own moves no place.
+        m_transforms.placed = std::nullopt;
+        if (const auto& local = localTransform(); !local.isIdentityOrTranslation()) {
+            auto origin = local.mapPoint(FloatPoint3D());
+            m_transforms.placed = transformsForSelfAndChildren(anchoredTransform(parentTransform, TransformationMatrix().translate3d(origin.x(), origin.y(), origin.z()))).first;
+        }
 
 #if ENABLE(DAMAGE_TRACKING)
         // Bruma (#93): in an export, placeInExport() compares the matrix it is painted with.
@@ -3059,6 +3065,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
                 hole.input.append(enclosingIntRect(scaled(FloatRect(rect))));
         }
         hole.rect = scaled(m_exportHoleContents);
+        hole.place = (ancestry.inExport ? *ancestry.inExport : *this).exportedPlace(hole.transform, m_transforms.combined, hole.rect.location(), deviceScale);
         hole.request = m_exportHoleRequest.scaled(deviceScale);
         if (m_exportHoleNatural)
             hole.natural = m_exportHoleNatural->scaled(deviceScale);
@@ -3165,6 +3172,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         entry.unrepresented.add(Unrepresented::Reflection);
     if (marked && m_exportBox)
         entry.rect = scaled(*m_exportBox);
+    entry.place = (ancestry.inExport ? *ancestry.inExport : *this).exportedPlace(entry.transform, m_transforms.combined, entry.rect.location(), deviceScale);
 
     // Its segments (one, unless something is drawn between them).
     ExportSegments segments;
@@ -3380,6 +3388,24 @@ void SkiaCompositingLayer::placeInExport(TransformationMatrix anchored, bool isR
         m_replica->placeInExport(m_replica->anchoredTransform(self, m_replica->localTransform()), false);
     for (auto& child : m_children)
         child->placeInExport(child->anchoredTransform(forChildren, child->localTransform()), false);
+}
+
+// Bruma (#92, sdk-mirror.md 8.8): where what this layer exports (it, or
+// what is in it with `combined`) is placed, apart from this layer's own turn
+// or scale: `corner` (in the entry's pixels) through its matrix with this
+// layer's own transform reduced to how far it moves its transform-origin.
+// `left`, `top` and `translate` move it; a turn does not, so an embedder that
+// moves the export by the difference turns it about its own origin.
+FloatPoint SkiaCompositingLayer::exportedPlace(const TransformationMatrix& entryTransform, const TransformationMatrix& combined, const FloatPoint& corner, float deviceScale) const
+{
+    if (m_transforms.placed) {
+        if (auto toLocal = onPlane(m_transforms.combined).inverse()) {
+            auto placed = onPlane(*m_transforms.placed);
+            placed.multiply(*toLocal).multiply(onPlane(combined)).scale(1 / deviceScale);
+            return placed.mapPoint(corner);
+        }
+    }
+    return entryTransform.mapPoint(corner);
 }
 
 // Painted into the page again.

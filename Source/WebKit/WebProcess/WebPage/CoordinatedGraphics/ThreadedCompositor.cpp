@@ -703,6 +703,7 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         entry.isHidden = layer.hidden;
         entry.group = layer.group;
         entry.transform = layer.transform;
+        entry.place = layer.place;
         entry.opacity = layer.opacity;
         entry.clip = layer.clip;
         entry.outerClip = exportedClip(layer.outerClip.rect, layer.outerClip.paths);
