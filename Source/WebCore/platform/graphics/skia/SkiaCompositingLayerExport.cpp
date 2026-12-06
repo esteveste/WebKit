@@ -424,7 +424,9 @@ void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vec
 {
     m_exportPlanTime = MonotonicTime::now();
     computeTransformsAndAnimations({ }, { }, *m_exportPlanTime);
+    const auto blendEnd = markBlendBackdrops();
     markCompositedHoles({ });
+    keepBlendBackdrops(blendEnd);
     ExportWalk walk;
     walk.groups = &groups;
     walk.root = this;
@@ -464,9 +466,14 @@ std::pair<bool, bool> SkiaCompositingLayer::markCompositedHoles(OptionSet<Export
         effects.add(Unrepresented::Blend);
     if (m_replica)
         effects.add(Unrepresented::Reflection);
-    if (m_exportHoleID && !m_exportHoleIsPicture && m_holeEffects != effects) {
+    // #163 (K5b): a blend reads it (not what is in it: only what is painted
+    // before the blend).
+    auto holeEffects = effects;
+    if (m_exportBlendRead)
+        holeEffects.add(Unrepresented::Blend);
+    if (m_exportHoleID && !m_exportHoleIsPicture && m_holeEffects != holeEffects) {
         const bool wasEmbedder = isEmbedderHole();
-        m_holeEffects = effects;
+        m_holeEffects = holeEffects;
         if (isEmbedderHole() != wasEmbedder)
             damageWholeLayer();
     }
@@ -479,7 +486,7 @@ std::pair<bool, bool> SkiaCompositingLayer::markCompositedHoles(OptionSet<Export
     }
     // One the embedder draws a window in (no content, or a picture) is not
     // painted whole: said, as before.
-    const bool unit = windows && !embedder && !m_exportID && appliesUnsaidGroupEffect() && !hasBackdropReachingOut();
+    const bool unit = windows && !embedder && !m_exportID && (appliesUnsaidGroupEffect() || m_exportBlendUnit) && !hasBackdropReachingOut();
     if (m_exportUnit != unit) {
         m_exportUnit = unit;
         damageWholeLayer();
@@ -487,10 +494,99 @@ std::pair<bool, bool> SkiaCompositingLayer::markCompositedHoles(OptionSet<Export
     return { windows, embedder };
 }
 
+// #163 (K5b): a blend mode reads what is painted before it in its group (in
+// WebKit's paint, its parent's surface: a layer a child of which blends
+// paints its subtree on one), the windows there included: none of that may
+// be drawn apart by the embedder, as a browser's compositor promotes no
+// overlay under a blend (it reads its render pass). So, in paint order,
+// before the walk:
+// - in an export (its parent there): the windows painted before it in its
+//   parent are composited, so that no segment starts there;
+// - in a group the embedder would compose (an opacity, a filter, a mask, a
+//   blend or a reflection on it or an ancestor, outside every export): that
+//   group is a unit, painted whole (K5a), every window in it composited;
+// - else (the page's own area): everything the page paints before it and
+//   it are kept there, from the start of the paint: its windows composited,
+//   its frames not exported, nothing an overlay; what paints after it is
+//   laid out as before. The last place this reaches in the paint order is
+//   returned, for keepBlendBackdrops().
+// The blends a group carries (plus-lighter, D12) are the embedder's, but a
+// frame's own: an export is no group.
+std::optional<unsigned> SkiaCompositingLayer::markBlendBackdrops()
+{
+    auto blends = [](const SkiaCompositingLayer& layer) {
+        return layer.m_blendMode && (!layer.blendsPlusLighter() || layer.m_exportID) && !layer.hidesSubtree();
+    };
+    unsigned next = 0;
+    std::optional<unsigned> pageEnd;
+    Vector<std::pair<unsigned, unsigned>> inExports; // read in an export: from, to
+    // `group`: the nearest ancestor outside every export the embedder would
+    // compose as a group.
+    auto number = [&](auto& self, SkiaCompositingLayer& layer, SkiaCompositingLayer* group, bool inExport) -> void {
+        layer.m_exportPaintIndex = next++;
+        layer.m_exportBlendUnit = false;
+        const bool childrenInExport = inExport || layer.m_exportID;
+        auto* childrenGroup = !childrenInExport && &layer != this && (layer.opacity() < 1 || layer.appliesGroupEffect() || layer.m_exportCaptured) ? &layer : group;
+        std::optional<unsigned> end;
+        for (auto& child : layer.m_children) {
+            self(self, child.get(), childrenGroup, childrenInExport);
+            if (blends(child.get()))
+                end = next - 1;
+        }
+        if (!end)
+            return;
+        if (childrenInExport)
+            inExports.append({ layer.m_exportPaintIndex + 1, *end });
+        else if (childrenGroup)
+            childrenGroup->m_exportBlendUnit = true;
+        else
+            pageEnd = std::max(pageEnd.value_or(0), *end);
+    };
+    number(number, *this, nullptr, false);
+    auto read = [&](auto& self, SkiaCompositingLayer& layer, bool inUnit) -> void {
+        inUnit |= layer.m_exportBlendUnit;
+        const auto at = layer.m_exportPaintIndex;
+        layer.m_exportBlendRead = inUnit || (pageEnd && at <= *pageEnd) || inExports.containsIf([&](const auto& span) {
+            return at >= span.first && at <= span.second;
+        });
+        for (auto& child : layer.m_children)
+            self(self, child.get(), inUnit);
+    };
+    read(read, *this, false);
+    return pageEnd;
+}
+
+// #163 (K5b): what the page paints up to a blend in its own area stays there
+// when every window it reaches is composited; one the embedder draws (no
+// content yet, a picture) leaves it laid out as before, the blend said.
+void SkiaCompositingLayer::keepBlendBackdrops(std::optional<unsigned> end)
+{
+    auto embedderIn = [&](const auto& self, const SkiaCompositingLayer& layer) -> bool {
+        if (layer.m_exportPaintIndex > *end || layer.hidesSubtree())
+            return false;
+        if (layer.isEmbedderHole() || (layer.m_exportHoleID && layer.m_exportHoleIsPicture))
+            return true;
+        return std::ranges::any_of(layer.m_children, [&](const auto& child) {
+            return self(self, child.get());
+        });
+    };
+    const bool keep = end && !embedderIn(embedderIn, *this);
+    auto mark = [&](auto& self, SkiaCompositingLayer& layer) -> void {
+        const bool kept = keep && &layer != this && layer.m_exportPaintIndex <= *end;
+        if (layer.m_exportBlendBackdrop != kept) {
+            layer.m_exportBlendBackdrop = kept;
+            layer.damageWholeLayer();
+        }
+        for (auto& child : layer.m_children)
+            self(self, child.get());
+    };
+    mark(mark, *this);
+}
+
 // Whether it or a layer of its subtree is marked as an export or a hole.
 bool SkiaCompositingLayer::hasExportInSubtree() const
 {
-    if (m_exportID || isEmbedderHole())
+    if ((m_exportID && !m_exportBlendBackdrop) || isEmbedderHole())
         return true;
     // #164 (K5a): painted whole, nothing in it is apart.
     if (m_exportUnit)
@@ -560,7 +656,7 @@ bool SkiaCompositingLayer::exportsOwnContentAlone(const ExportAncestry& ancestry
     // entry is the last, what stays is drawn after the holes before it.
     const bool inGroup = walk.apartFromPage(ancestry.group);
     const bool afterHole = walk.afterHole && !walk.inPageAtItsPlace(ancestry.group);
-    if ((!afterHole && !inGroup) || m_preserves3D || m_exportID || isEmbedderHole() || ancestry.inExport || ancestry.hidden || hidesSubtree() || (m_isExportGroup ? appliesUnexportedGroupEffect() : isGroup()))
+    if ((!afterHole && !inGroup) || m_preserves3D || m_exportID || m_exportBlendBackdrop || isEmbedderHole() || ancestry.inExport || ancestry.hidden || hidesSubtree() || (m_isExportGroup ? appliesUnexportedGroupEffect() : isGroup()))
         return false;
     if (!hasExportInSubtree() && !hasBackdropReachingOut())
         return false;
@@ -575,6 +671,15 @@ bool SkiaCompositingLayer::exportsOwnContentAlone(const ExportAncestry& ancestry
     if (!ancestry.transparent && hasVisiblePaintableContent() && isOverHole(paintedLayerRect()))
         return true;
     return m_visible && std::ranges::any_of(m_exportInput, [&](const auto& rect) { return isOverHole(FloatRect(rect)); });
+}
+
+// Its id as an overlay, kept once given.
+uint64_t SkiaCompositingLayer::giveAutoExportID()
+{
+    static std::atomic<uint64_t> s_lastAutoExportID { 0 };
+    if (!m_autoExportID)
+        m_autoExportID = (uint64_t(1) << 63) | ++s_lastAutoExportID;
+    return m_autoExportID;
 }
 
 // Its subtree is painted whole in one overlay: none of it is apart.
@@ -1100,7 +1205,7 @@ void SkiaCompositingLayer::collectExported(Vector<Exported>& exported, const Exp
     }
     // What is in it blends with its picture, or the screen's.
     ancestry.blendIsolated = isGroup || isRoot;
-    if (m_preserves3D && (ancestry.inExport ? m_exportSplits3D : walk.afterHole || hasExportInSubtree()))
+    if (m_preserves3D && (ancestry.inExport ? m_exportSplits3D : (walk.afterHole && !m_exportBlendBackdrop) || hasExportInSubtree()))
         collectExported3DRenderingContext(exported, ancestry, walk, deviceScale);
     else if (exportsOwnContentAlone(ancestry, walk)) {
         collectExportedLayer(exported, ancestry, walk, deviceScale, ExportSelfOnly::Yes);
@@ -1150,7 +1255,7 @@ void SkiaCompositingLayer::collectExported3DRenderingContext(Vector<Exported>& e
             ancestry.paintRoot = { };
         }
         if (layer.m_preserves3D) {
-            const bool marked = layer.m_exportID && !ancestry.inExport;
+            const bool marked = layer.m_exportID && !ancestry.inExport && !layer.m_exportBlendBackdrop;
             const bool moved = marked || ancestry.inExport || layer.isEmbedderHole();
             auto forChildren = layer.exportAncestryOfChildren(layer.exportAncestryWithSelf(ancestry, moved), moved);
             if (marked)
@@ -1280,10 +1385,11 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     // Step 5: one with a backdrop-filter in it that reads past it is not
     // exported whole; its layers are candidates in turn, until that backdrop
     // is its overlay's own (what is behind an overlay is on the screen).
-    const bool marked = m_exportID && !ancestry.inExport;
+    // #163 (K5b): kept in the page's own area, before a blend there.
+    const bool marked = m_exportID && !ancestry.inExport && !m_exportBlendBackdrop;
     // In an opacity group the page's own area is not in, anywhere: nothing
     // of it stays in the page.
-    const bool canBeOverlay = ((walk.afterHole && !walk.inPageAtItsPlace(ancestry.group)) || walk.apartFromPage(ancestry.group)) && !ancestry.inExport && !ancestry.hidden && !m_exportID && !isEmbedderHole();
+    const bool canBeOverlay = ((walk.afterHole && !walk.inPageAtItsPlace(ancestry.group)) || walk.apartFromPage(ancestry.group)) && !ancestry.inExport && !ancestry.hidden && !m_exportID && !isEmbedderHole() && !m_exportBlendBackdrop;
     // #164 (K5a): a unit is a paint root wherever it is, painted whole.
     const bool unit = m_exportUnit && !ancestry.inExport && selfOnly == ExportSelfOnly::No;
     bool automatic = false;
@@ -1296,9 +1402,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     else if (canBeOverlay)
         automatic = (isVisible() || (takesInputInSubtree() && walk.afterHole)) && !hasExportInSubtree() && !hasBackdropReachingOut();
     if (automatic) {
-        static std::atomic<uint64_t> s_lastAutoExportID { 0 };
-        if (!m_autoExportID)
-            m_autoExportID = (uint64_t(1) << 63) | ++s_lastAutoExportID;
+        giveAutoExportID();
         m_autoExported = true;
         if (selfOnly == ExportSelfOnly::No)
             clearPaintedApart();
@@ -1433,7 +1537,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
             hole.unrepresented.add(Unrepresented::Mask);
         if (own.filtered)
             hole.unrepresented.add(Unrepresented::Filter);
-        if (own.blended)
+        if (own.blended || m_exportBlendRead)
             hole.unrepresented.add(Unrepresented::Blend);
         if (own.reflected)
             hole.unrepresented.add(Unrepresented::Reflection);
@@ -1469,6 +1573,35 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     }
 
     auto forChildren = exportAncestryOfChildren(own, moved);
+    // #163 (K5b): kept in the page's own area after a hole, under its window
+    // there: its input is an entry of its own after that window's, as an
+    // overlay's, with no pixels (they are the page's). As F1's input runs.
+    if (m_exportBlendBackdrop && !isPaintRoot && !ancestry.inExport && !m_exportHoleID && walk.afterHole && m_visible && !own.hidden && !m_exportInput.isEmpty()) {
+        Exported input;
+        input.kind = Exported::Kind::Contents;
+        input.id = giveAutoExportID();
+        input.overlay = true;
+        input.layer = this;
+        input.opacity = own.opacity;
+        input.group = own.group;
+        // In the page's pixels, its clips applied (rounded or paths: none
+        // for the embedder to draw, as a paint root's input is clipped in
+        // its pixels).
+        auto onPage = [&](const auto& rects) {
+            Region region;
+            for (const auto& rect : rects)
+                region.unite(enclosingIntRect(m_transforms.combined.mapRect(FloatRect(rect))));
+            for (const auto& [clip, matrix] : own.clips)
+                region.intersect(SkiaUtilities::regionForPath(SkPath::RRect(SkRRect(clip)).makeTransform(SkM44(onPlane(matrix)).asM33()), region.bounds()));
+            for (const auto& [path, matrix] : own.clipPaths)
+                region.intersect(SkiaUtilities::regionForPath(path.makeTransform(SkM44(onPlane(matrix)).asM33()), region.bounds()));
+            return region.rects();
+        };
+        input.input = onPage(m_exportInput);
+        input.moveInput = onPage(m_exportMoveInput);
+        if (!input.input.isEmpty())
+            exported.append(WTF::move(input));
+    }
     if (!isPaintRoot) {
         if (selfOnly == ExportSelfOnly::Yes)
             return;
