@@ -80,11 +80,15 @@ G_BEGIN_DECLS
  *   picture that no #WPEBufferLayerGroup holds whole. Today only an export
  *   split between layers under one (an opacity, a filter, a mask, a blend
  *   mode, a reflection)
- * @WPE_BUFFER_LAYER_UNREPRESENTED_APART: a part of an export that the page
- *   paints apart from it, where its stacking context is, so neither its
- *   pixels nor its entries hold it and moving it on its own leaves the part
- *   behind: in an export that is no stacking context, a positioned
- *   descendant with z-index: auto or a hole with a z-index of its own
+ * @WPE_BUFFER_LAYER_UNREPRESENTED_APART: on a hole, that the export of its
+ *   id (its frame) has a part apart from it: one the page paints where its
+ *   stacking context is (in an export that is no stacking context, a
+ *   positioned descendant with z-index: auto, or a hole with a z-index of
+ *   its own), or places where its containing block is (a fixed child, an
+ *   absolute one placed by an ancestor outside it). That export is then
+ *   painted as any content, not as an export, and the hole is where the page
+ *   paints it: moving the window on its own would leave its frame behind,
+ *   so only the page moves it
  *
  * What applies to a #WPEBufferLayer that its fields cannot say.
  */

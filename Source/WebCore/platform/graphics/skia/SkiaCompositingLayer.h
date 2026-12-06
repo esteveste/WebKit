@@ -98,7 +98,9 @@ public:
     // composites it with its properties (the layer table, webkit-layers.md §4).
     // The tree's walk skips an exported subtree; paintExported() paints it
     // alone, in its own pixels. Nested exports are not supported.
-    void setExportID(uint64_t id) { m_exportID = id; }
+    // #156: an export with a part the page paints apart from it is no
+    // export: the page paints it as any content, and its holes say so.
+    void setExportID(uint64_t id) { m_exportMarkID = id; m_exportID = m_exportApart ? 0 : id; }
     // Step 5: the name the page gave its backdrop-filter (0: none).
     void setExportBackdropID(uint64_t id) { m_exportBackdropID = id; }
     // Step 5: its contents image is a background fixed to the page, which the
@@ -117,8 +119,8 @@ public:
         m_exportFixedImageFiltered = filtered;
         m_exportFixedUnhandled = unhandled;
     }
-    // #156: on an export, a part of it painted apart from it.
-    void setExportApart(bool apart) { m_exportApart = apart; }
+    // #156: on an export, a part of it painted or placed apart from it.
+    void setExportApart(bool apart) { m_exportApart = apart; m_exportID = apart ? 0 : m_exportMarkID; }
     // Step 2: a place for content the embedder draws (a window): where the
     // content goes, and its clip, in layer coordinates (0: not a hole); step
     // 3: the size its layout asks of the content, and the content's natural
@@ -745,6 +747,7 @@ private:
     std::optional<FloatRect> m_exportFixedImageExact;
     bool m_exportFixedUnhandled { false };
     bool m_exportApart { false }; // Bruma (#156)
+    uint64_t m_exportMarkID { 0 }; // #156: its mark, an export or not (m_exportID: 0 when apart)
     bool m_exportFixedImageExported { false }; // this paint's table carries it: not in the export's pixels
     bool m_exportStartsGlass { false }; // its backdrop-filter starts a segment of its export
     FloatRect m_exportHoleContents;

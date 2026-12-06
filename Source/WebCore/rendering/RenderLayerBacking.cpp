@@ -2396,14 +2396,18 @@ static void updateExportFixedUnhandled(const RenderLayerModelObject& renderer, G
 #endif
 }
 
-// Bruma (#156): on an export, whether a part of it is painted apart from
-// it: a layer in its element whose paint-order parents do not reach the
-// export's, because the export is no stacking context (a positioned child
-// with z-index: auto, a fixed one) or its stacking context is not the
-// export's (a hole with a z-index of its own in such an export). The page
-// paints that part where its stacking context is, so the export's pixels
-// and the table's entries do not hold it, and moving the export on its own
-// would leave it behind.
+// Bruma (#156): on an export, whether a part of it is apart from it: a
+// layer in its element whose paint-order parents do not reach the export's,
+// because the export is no stacking context (a positioned child with
+// z-index: auto) or its stacking context is not the export's (a hole with a
+// z-index of its own in such an export); or whose containing blocks do not
+// reach the export's box, so moving the export does not move it (a fixed
+// child, an absolute one placed by an ancestor outside it). The page
+// paints such a part where its stacking context is, or places it where its
+// containing block is, so an export moved on its own would leave it behind
+// or carry it along: such an export is painted as any content (the
+// compositor's walk), as a browser's compositor has nothing that moves a
+// <video> with an element that is not its stacking context.
 static void updateExportApart(const RenderLayer& owningLayer, GraphicsLayer* graphicsLayer)
 {
 #if USE(COORDINATED_GRAPHICS)
@@ -2415,7 +2419,10 @@ static void updateExportApart(const RenderLayer& owningLayer, GraphicsLayer* gra
         auto* parent = descendant->paintOrderParent();
         while (parent && parent != &owningLayer)
             parent = parent->paintOrderParent();
-        apart = !parent;
+        auto* block = descendant->renderer().containingBlock();
+        while (block && block != &owningLayer.renderer())
+            block = block->containingBlock();
+        apart = !parent || !block;
         // The next in the export's subtree, in tree order.
         if (auto* child = descendant->firstChild())
             descendant = child;

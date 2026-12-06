@@ -45,6 +45,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkRRect.h>
 #include <skia/utils/SkNoDrawCanvas.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+#include <wtf/HashSet.h>
 #include <wtf/SetForScope.h>
 
 namespace WebCore {
@@ -432,7 +433,20 @@ void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vec
     walk.root = this;
     walk.exported = &exported;
     collectExported(exported, { }, walk, deviceScale);
+    // #156: a frame with a part apart from it is painted as any content (no
+    // export), its window placed by its hole where the page paints it; the
+    // hole says so, for the embedder never to move the window on its own.
+    HashSet<uint64_t> apart;
+    auto findApart = [&](const auto& self, const SkiaCompositingLayer& layer) -> void {
+        if (layer.m_exportApart && layer.m_exportMarkID)
+            apart.add(layer.m_exportMarkID);
+        for (const auto& child : layer.m_children)
+            self(self, child.get());
+    };
+    findApart(findApart, *this);
     for (auto& entry : exported) {
+        if (entry.kind == Exported::Kind::Hole && apart.contains(entry.id))
+            entry.unrepresented.add(Exported::Unrepresented::Apart);
         if (entry.kind == Exported::Kind::Contents)
             continue;
         if (walk.holesShown.containsIf([&](const auto& hole) { return hole.covered && hole.layer == entry.layer.get(); }))
@@ -1717,8 +1731,6 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     }
     if (m_exportFixedUnhandled && !ownHidden)
         entry.unrepresented.add(Unrepresented::Fixed);
-    if (m_exportApart && !ownHidden)
-        entry.unrepresented.add(Unrepresented::Apart);
     if (segments.broken || capturedInPixels)
         entry.unrepresented.add(Unrepresented::Group);
     if (segments.backdropBroken)
