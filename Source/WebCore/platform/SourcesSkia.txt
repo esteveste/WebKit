@@ -60,6 +60,7 @@ platform/graphics/skia/PlatformDisplaySkia.cpp @no-unify
 platform/graphics/skia/ShareableBitmapSkia.cpp
 platform/graphics/skia/SkiaBackingStore.cpp
 platform/graphics/skia/SkiaCompositingLayer.cpp
+platform/graphics/skia/SkiaCompositingLayerExport.cpp @no-unify
 platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.cpp
 platform/graphics/skia/SkiaCompositingLayerFilters.cpp
 platform/graphics/skia/SkiaHoleContent.cpp @no-unify
