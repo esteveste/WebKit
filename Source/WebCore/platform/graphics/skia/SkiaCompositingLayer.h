@@ -342,8 +342,11 @@ public:
     // at the same time, so it paints what was planned). `deviceScale`: the
     // page's device scale.
     void collectExportedLayers(Vector<Exported>&, Vector<ExportedGroup>&, float deviceScale);
-    // #168 (K4): which holes the page composites, before the walk lays them out.
-    void markCompositedHoles(OptionSet<Exported::Unrepresented> above);
+    // #168 (K4): which holes the page composites, before the walk lays them
+    // out; and (K5a) which layers it paints whole with the windows in them.
+    // Whether a window (an export or a hole) is in it, and one the embedder
+    // draws.
+    std::pair<bool, bool> markCompositedHoles(OptionSet<Exported::Unrepresented> above);
     // Paints this layer and its subtree (its own content alone if it
     // preserves 3D) in its own pixels, without its own opacity, into the
     // canvas: of a segmented one, only what `segment` holds.
@@ -418,6 +421,7 @@ private:
     // Its group effects the table does not carry: all but a filter its
     // export group carries.
     bool appliesUnexportedGroupEffect() const;
+    bool appliesUnsaidGroupEffect() const;
     // Step 4: whether, as a paint root, it paints its own content alone.
     bool paintsOwnContentAlone() const { return m_preserves3D || m_ownContentApart; }
     // Whether it does more to its subtree than move and clip it.
@@ -722,6 +726,7 @@ private:
     bool m_exportHoleIsPicture { false };
     uint64_t m_holeContentSerial { 0 }; // #168: the content frame its paint drew last
     OptionSet<Exported::Unrepresented> m_holeEffects; // #168 (K4): why the page composites its hole (none: it does not)
+    bool m_exportUnit { false }; // #164 (K5a): painted whole with the windows in it, a paint root
     uint64_t m_exportBackdropID { 0 }; // Bruma (webkit-layers step 5)
     std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
     FloatRect m_exportFixedImageTile;

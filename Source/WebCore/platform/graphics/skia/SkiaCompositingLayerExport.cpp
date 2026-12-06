@@ -211,6 +211,10 @@ struct SkiaCompositingLayer::ExportSegments {
         bool afterHole;
     };
     Vector<Start> starts;
+    // #164 (K5a): a unit's, painted whole: a background fixed to the page in
+    // it is in its pixels (the page, not the embedder, moves it), and no
+    // glass in it reads past it.
+    bool whole { false };
     // What has been met: something that is not in the last segment (what
     // paints next starts one), and any hole or split context.
     bool pending { false };
@@ -269,7 +273,7 @@ void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, std::o
     const bool startsWhole = isGroup || m_preserves3D;
     // Pixels alone start one: what takes the pointer after a hole is in an
     // input run of the segment it is in (#168, F1).
-    if (!isRoot && (m_exportStartsGlass || m_exportFixedImagePaint
+    if (!isRoot && (m_exportStartsGlass || (m_exportFixedImagePaint && !segments.whole)
         || (segments.pending && (startsWhole ? hasVisibleContentInSubtree() : isOwnContentVisible() && (hasVisualContent() || m_backdrop.filter))))) {
         segments.starts.append({ this, segments.afterHole });
         ++segments.last;
@@ -441,7 +445,14 @@ void SkiaCompositingLayer::collectExportedLayers(Vector<Exported>& exported, Vec
 // ancestor's group effect too), as a browser's compositor takes a video
 // out of its overlay candidates. Known before the walk, which lays a hole
 // out as the page's content or as the embedder's by it.
-void SkiaCompositingLayer::markCompositedHoles(OptionSet<Exported::Unrepresented> above)
+//
+// #164 (K5a): and a layer with a group effect the table has no word for
+// (appliesUnsaidGroupEffect()) over windows, every one of them composited,
+// is a unit: a paint root wherever it is in the paint, painted whole with
+// its effect, the frames in it in its pixels (not exported), as a browser's
+// compositor draws a video under a mask or a reflection into the effect's
+// own surface. The embedder moves none of it: the page does.
+std::pair<bool, bool> SkiaCompositingLayer::markCompositedHoles(OptionSet<Exported::Unrepresented> above)
 {
     using Unrepresented = Exported::Unrepresented;
     auto effects = above;
@@ -459,8 +470,21 @@ void SkiaCompositingLayer::markCompositedHoles(OptionSet<Exported::Unrepresented
         if (isEmbedderHole() != wasEmbedder)
             damageWholeLayer();
     }
-    for (auto& child : m_children)
-        child->markCompositedHoles(effects);
+    bool windows = m_exportID || (m_exportHoleID && !m_exportHoleIsPicture);
+    bool embedder = isEmbedderHole();
+    for (auto& child : m_children) {
+        auto [childWindows, childEmbedder] = child->markCompositedHoles(effects);
+        windows |= childWindows;
+        embedder |= childEmbedder;
+    }
+    // One the embedder draws a window in (no content, or a picture) is not
+    // painted whole: said, as before.
+    const bool unit = windows && !embedder && !m_exportID && appliesUnsaidGroupEffect() && !hasBackdropReachingOut();
+    if (m_exportUnit != unit) {
+        m_exportUnit = unit;
+        damageWholeLayer();
+    }
+    return { windows, embedder };
 }
 
 // Whether it or a layer of its subtree is marked as an export or a hole.
@@ -468,6 +492,9 @@ bool SkiaCompositingLayer::hasExportInSubtree() const
 {
     if (m_exportID || isEmbedderHole())
         return true;
+    // #164 (K5a): painted whole, nothing in it is apart.
+    if (m_exportUnit)
+        return false;
     for (const auto& child : m_children) {
         if (child->hasExportInSubtree())
             return true;
@@ -934,6 +961,14 @@ std::optional<Vector<SkiaCompositingLayerFilters::Step>> SkiaCompositingLayer::e
     return m_filterSteps;
 }
 
+// #164 (K5a): a group effect on it that a group's chain does not draw: a
+// filter with a step it has no word for (drop-shadow(), most url() ones), a
+// mask image, a reflection. (A blend mode is K5b's, #163.)
+bool SkiaCompositingLayer::appliesUnsaidGroupEffect() const
+{
+    return (filter() && !exportedFilterSteps()) || (m_mask && !m_mask->m_clipPath) || m_replica;
+}
+
 bool SkiaCompositingLayer::appliesUnexportedGroupEffect() const
 {
     return (filter() && !m_exportsFilter) || (m_mask && !m_mask->m_clipPath) || (m_blendMode && !m_exportsBlend) || m_replica;
@@ -1249,10 +1284,14 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     // In an opacity group the page's own area is not in, anywhere: nothing
     // of it stays in the page.
     const bool canBeOverlay = ((walk.afterHole && !walk.inPageAtItsPlace(ancestry.group)) || walk.apartFromPage(ancestry.group)) && !ancestry.inExport && !ancestry.hidden && !m_exportID && !isEmbedderHole();
+    // #164 (K5a): a unit is a paint root wherever it is, painted whole.
+    const bool unit = m_exportUnit && !ancestry.inExport && selfOnly == ExportSelfOnly::No;
     bool automatic = false;
     // Before every hole, a group's input alone stays the page's: nothing is
     // in front of it there.
-    if (canBeOverlay && selfOnly == ExportSelfOnly::Yes)
+    if (unit)
+        automatic = true;
+    else if (canBeOverlay && selfOnly == ExportSelfOnly::Yes)
         automatic = hasVisiblePaintableContent() || (m_visible && !m_exportInput.isEmpty() && walk.afterHole);
     else if (canBeOverlay)
         automatic = (isVisible() || (takesInputInSubtree() && walk.afterHole)) && !hasExportInSubtree() && !hasBackdropReachingOut();
@@ -1274,8 +1313,9 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     // The embedder draws an export above the page's own area, so what paints
     // after it is above it (an overlay), as after a hole, whether or not a
     // hole is in it: its window's element may be `display: none` (no hole) or
-    // in the top layer (its hole painted after everything else).
-    if (marked)
+    // in the top layer (its hole painted after everything else). So is a
+    // unit, with or without one.
+    if (marked || unit)
         walk.afterHole = true;
     // D11's (a): the first content that stays in the page says which group
     // the page's own area is in, and, in one, where it is in the order: an
@@ -1491,8 +1531,10 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     ExportSegments segments;
     if (selfOnly == ExportSelfOnly::Yes)
         m_exportSegment = m_exportSegmentLast = m_exportInputRun = 0;
-    else
+    else {
+        segments.whole = unit;
         assignExportSegments(segments, std::nullopt, true);
+    }
     if (segments.splitsChanged)
         enterExport(deviceScale);
     Vector<std::optional<Exported::Backdrop>> glass(segments.last);
@@ -1534,7 +1576,7 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
     }
     // Step 5: its own fixed background, under its pixels; and one in it
     // that is painted with them (RenderLayerBacking says so).
-    if (m_exportFixedImagePaint && !ownHidden && !entry.hidden) {
+    if (m_exportFixedImagePaint && !unit && !ownHidden && !entry.hidden) {
         entry.fixedImage = exportedFixedImage(TransformationMatrix().scale(deviceScale), { }, { }, entry.toPixels, false, deviceScale);
         m_exportFixedImageExported = !!entry.fixedImage;
         if (!entry.fixedImage)
