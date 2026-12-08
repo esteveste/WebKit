@@ -2084,7 +2084,8 @@ void KeyframeEffect::updateAcceleratedActions()
     // which we need to do once we're in the active phase. Otherwise, there's no change in accelerated state to consider.
     bool isActive = computedTiming.phase == AnimationEffectPhase::Active;
     if (m_runningAccelerated == RunningAccelerated::NotStarted) {
-        if (isActive && protect(animation())->playState() == WebAnimation::PlayState::Running)
+        // Once ready: its start time is then resolved, and the accelerated animation starts from it.
+        if (isActive && protect(animation())->playState() == WebAnimation::PlayState::Running && !protect(animation())->pending())
             addPendingAcceleratedAction(AcceleratedAction::Play);
         return;
     }

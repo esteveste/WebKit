@@ -36,6 +36,7 @@
 #include "WebPageInlines.h"
 #include "WebPageProxyMessages.h"
 #include "WebProcess.h"
+#include <WebCore/AnimationTimelinesController.h>
 #include <WebCore/AsyncScrollingCoordinator.h>
 #include <WebCore/Chrome.h>
 #include <WebCore/Damage.h>
@@ -109,6 +110,7 @@ LayerTreeHost::LayerTreeHost(WebPage& webPage)
     }
 
     m_compositor = ThreadedCompositor::create(webPage, *this, m_sceneState.get());
+    AnimationTimelinesController::setRenderingUpdatesReportFrameTimes(*webPage.corePage(), true);
     m_skiaPaintingEngine = SkiaPaintingEngine::create(m_compositor->threadSafeGrContext());
 #if ENABLE(DAMAGE_TRACKING)
     std::optional<OptionSet<ThreadedCompositor::DamagePropagationFlags>> damagePropagationFlags;
@@ -127,6 +129,8 @@ LayerTreeHost::LayerTreeHost(WebPage& webPage)
 LayerTreeHost::~LayerTreeHost()
 {
     m_skiaPaintingEngine = nullptr;
+    if (RefPtr corePage = m_webPage->corePage())
+        AnimationTimelinesController::setRenderingUpdatesReportFrameTimes(*corePage, false);
 
     // ThreadedCompositor must be invalidated before invalidating CoordinatedSceneState
     // to invalidate pending layers in the compositor thread.
@@ -235,7 +239,8 @@ void LayerTreeHost::updateRendering()
     // Bruma (sdk-mirror.md §4 step 3): a new stamp is composited even where
     // nothing else changed.
     didChangeSceneState |= m_sceneState->setStamp(exportStamp(page));
-    if (m_compositionRequired || m_pendingResize || m_forceFrameSync || didChangeSceneState)
+    bool requestsComposition = m_compositionRequired || m_pendingResize || m_forceFrameSync || didChangeSceneState;
+    if (requestsComposition)
         requestCompositionForRenderingUpdate();
 
     m_compositionRequired = false;
@@ -243,6 +248,11 @@ void LayerTreeHost::updateRendering()
     m_forceFrameSync = false;
 
     page->didUpdateRendering();
+    if (RefPtr corePage = page->corePage()) {
+        AnimationTimelinesController::renderingUpdateDidEnd(*corePage);
+        if (!requestsComposition)
+            AnimationTimelinesController::renderingUpdateWasRendered(*corePage, std::nullopt);
+    }
 
     // Eject any backing stores whose only reference is held in the HashMap cache.
     m_imageBackingStores.removeIf([](auto& it) {
@@ -467,8 +477,11 @@ void LayerTreeHost::didRenderFrame()
 void LayerTreeHost::requestCompositionForRenderingUpdate()
 {
     m_isWaitingForRenderer = true;
-    m_compositor->requestCompositionForRenderingUpdate([this] {
+    m_compositor->requestCompositionForRenderingUpdate([this](MonotonicTime frameTime) {
         WTFBeginSignpost(this, DidComposite);
+
+        if (RefPtr corePage = protect(m_webPage)->corePage())
+            AnimationTimelinesController::renderingUpdateWasRendered(*corePage, frameTime);
 
         if (!m_pendingForceRepaint && m_forcedRepaintAsyncCallback)
             m_forcedRepaintAsyncCallback();

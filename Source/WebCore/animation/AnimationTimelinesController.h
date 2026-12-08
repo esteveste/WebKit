@@ -32,6 +32,7 @@
 #include <wtf/CancellableTask.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/Markable.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/ReducedResolutionSeconds.h>
 #include <wtf/Seconds.h>
 #include <wtf/WeakHashSet.h>
@@ -40,6 +41,7 @@ namespace WebCore {
 
 class AnimationTimeline;
 class Document;
+class Page;
 class ScrollTimeline;
 class WeakPtrImplWithEventTargetData;
 class WebAnimation;
@@ -66,6 +68,15 @@ public:
     bool hasProgressBasedScrollDrivenAnimation() const;
     void addPendingAnimation(WebAnimation&);
 
+    // Where a page's drawing area says when each of its rendering updates was rendered, an animation made
+    // pending is ready once a frame rendered it, with that frame's time as its start time (Web Animations'
+    // "ready"), as a compositor's own animations start. The drawing area calls renderingUpdateDidEnd() after
+    // each rendering update, then renderingUpdateWasRendered() with the time of the frame that rendered it,
+    // or with none when nothing it changed is drawn.
+    WEBCORE_EXPORT static void setRenderingUpdatesReportFrameTimes(Page&, bool);
+    WEBCORE_EXPORT static void renderingUpdateDidEnd(Page&);
+    WEBCORE_EXPORT static void renderingUpdateWasRendered(Page&, std::optional<MonotonicTime> frameTime);
+
     std::optional<ReducedResolutionSeconds> currentTime(UseCachedCurrentTime = UseCachedCurrentTime::Yes);
     std::optional<FramesPerSecond> maximumAnimationFrameRate() const { return m_frameRateAligner.maximumFrameRate(); }
     std::optional<Seconds> timeUntilNextTickForAnimationsWithFrameRate(FramesPerSecond) const;
@@ -88,6 +99,9 @@ private:
     void cacheCurrentTime(ReducedResolutionSeconds);
     void NODELETE clearCachedCurrentTime();
     void processPendingAnimations();
+    bool startsAnimationsWithRenderedFrames() const;
+    void renderingUpdateDidEnd();
+    void renderingUpdateWasRendered(std::optional<MonotonicTime> frameTime);
     bool isPendingTimelineAttachment(const WebAnimation&) const;
 
     Document& document() const { return m_document; }
@@ -100,6 +114,8 @@ private:
     Vector<Ref<ScrollTimeline>> m_updatedScrollTimelines;
     WeakHashSet<AnimationTimeline> m_timelines;
     WeakHashSet<WebAnimation, WeakPtrImplWithEventTargetData> m_pendingAnimations;
+    WeakHashSet<WebAnimation, WeakPtrImplWithEventTargetData> m_animationsAwaitingFrame;
+    Vector<std::pair<WeakPtr<WebAnimation, WeakPtrImplWithEventTargetData>, ReducedResolutionSeconds>> m_animationsRendered;
     TaskCancellationGroup m_pendingAnimationsProcessingTaskCancellationGroup;
     WeakRef<Document, WeakPtrImplWithEventTargetData> m_document;
     FrameRateAligner m_frameRateAligner;

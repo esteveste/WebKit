@@ -40,6 +40,8 @@
 #include "KeyframeEffect.h"
 #include "LocalDOMWindow.h"
 #include "Logging.h"
+#include "Page.h"
+#include "Performance.h"
 #include "RenderBoxModelObject.h"
 #include "RenderLayer.h"
 #include "RenderLayerBacking.h"
@@ -51,6 +53,7 @@
 #include "WebAnimation.h"
 #include <ranges>
 #include <wtf/HashSet.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/Ref.h>
 #include <wtf/text/TextStream.h>
 
@@ -127,6 +130,13 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
     // it has to match the rAF timestamp.
     if (!m_isSuspended)
         cacheCurrentTime(timestamp);
+
+    // An animation a frame rendered starts at that frame's time, never later than now (unless it was
+    // made pending again since).
+    for (auto& [animation, readyTime] : std::exchange(m_animationsRendered, { })) {
+        if (RefPtr pendingAnimation = animation.get(); pendingAnimation && pendingAnimation->pending() && !m_pendingAnimations.contains(*pendingAnimation))
+            pendingAnimation->setPendingStartTime(std::min(readyTime, timestamp));
+    }
 
     m_frameRateAligner.beginUpdate(timestamp, previousTimelineFrameRate);
 
@@ -387,9 +397,80 @@ void AnimationTimelinesController::clearCachedCurrentTime()
     m_cachedCurrentTime = std::nullopt;
 }
 
+static WeakHashSet<Page>& pagesReportingFrameTimes()
+{
+    static MainThreadNeverDestroyed<WeakHashSet<Page>> pages;
+    return pages;
+}
+
+void AnimationTimelinesController::setRenderingUpdatesReportFrameTimes(Page& page, bool reports)
+{
+    if (reports) {
+        pagesReportingFrameTimes().add(page);
+        return;
+    }
+    pagesReportingFrameTimes().remove(page);
+    // What waits for a frame starts now.
+    renderingUpdateWasRendered(page, std::nullopt);
+}
+
+void AnimationTimelinesController::renderingUpdateDidEnd(Page& page)
+{
+    page.forEachDocument([](Document& document) {
+        if (CheckedPtr controller = document.timelinesController())
+            controller->renderingUpdateDidEnd();
+    });
+}
+
+void AnimationTimelinesController::renderingUpdateWasRendered(Page& page, std::optional<MonotonicTime> frameTime)
+{
+    page.forEachDocument([&](Document& document) {
+        if (CheckedPtr controller = document.timelinesController())
+            controller->renderingUpdateWasRendered(frameTime);
+    });
+}
+
+bool AnimationTimelinesController::startsAnimationsWithRenderedFrames() const
+{
+    RefPtr page = m_document->page();
+    return page && pagesReportingFrameTimes().contains(*page);
+}
+
+void AnimationTimelinesController::renderingUpdateDidEnd()
+{
+    // The animations pending now were rendered by this update, at their hold time.
+    if (!startsAnimationsWithRenderedFrames())
+        return;
+    for (Ref animation : std::exchange(m_pendingAnimations, { }))
+        m_animationsAwaitingFrame.add(animation);
+}
+
+void AnimationTimelinesController::renderingUpdateWasRendered(std::optional<MonotonicTime> frameTime)
+{
+    if (m_animationsAwaitingFrame.isEmptyIgnoringNullReferences())
+        return;
+    // With no frame (nothing it changed is drawn), the update's own time.
+    std::optional<ReducedResolutionSeconds> readyTime;
+    RefPtr window = m_document->window();
+    if (frameTime && window)
+        readyTime = window->performance().relativeTimeFromTimeOriginInReducedResolutionSeconds(*frameTime);
+    else
+        readyTime = currentTime();
+    for (Ref animation : std::exchange(m_animationsAwaitingFrame, { })) {
+        if (readyTime && animation->timeline() && animation->timeline()->isMonotonic())
+            m_animationsRendered.append({ animation.get(), *readyTime });
+    }
+    if (RefPtr timeline = m_document->existingTimeline(); timeline && !m_animationsRendered.isEmpty())
+        timeline->pendingStartTimeWasSetOnAnimation();
+}
+
 void AnimationTimelinesController::processPendingAnimations()
 {
     if (m_isSuspended || !m_cachedCurrentTime)
+        return;
+
+    // Their start times are the frames' that render them (renderingUpdateWasRendered).
+    if (startsAnimationsWithRenderedFrames())
         return;
 
     ASSERT(!m_pendingAnimationsProcessingTaskCancellationGroup.hasPendingTask());

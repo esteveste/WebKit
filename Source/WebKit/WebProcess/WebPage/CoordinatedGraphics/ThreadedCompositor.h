@@ -90,7 +90,8 @@ public:
     void pendingTilesDidChange();
 
     void setSize(const WebCore::IntSize&, float);
-    void requestCompositionForRenderingUpdate(Function<void()>&&);
+    // didCompositeFunction gets the time the frame that rendered the update was sent at.
+    void requestCompositionForRenderingUpdate(Function<void(MonotonicTime)>&&);
     void requestComposition(WebCore::CompositionReason);
     RunLoop* runLoop();
 
@@ -241,7 +242,8 @@ private:
         bool isRenderTimerActive WTF_GUARDED_BY_LOCK(lock) { false };
         bool isWaitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
         OptionSet<WebCore::CompositionReason> reasons WTF_GUARDED_BY_LOCK(lock);
-        Function<void()> didCompositeRenderingUpdateFunction WTF_GUARDED_BY_LOCK(lock);
+        Function<void(MonotonicTime)> didCompositeRenderingUpdateFunction WTF_GUARDED_BY_LOCK(lock);
+        MonotonicTime renderingUpdateFrameTime WTF_GUARDED_BY_LOCK(lock);
     } m_state;
 
     struct {

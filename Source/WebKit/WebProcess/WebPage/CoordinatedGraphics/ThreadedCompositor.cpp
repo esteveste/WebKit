@@ -1165,9 +1165,6 @@ void ThreadedCompositor::renderLayerTree()
 
     updateFPSCounter();
 
-    if (shouldNotifiyDidComposite)
-        m_didCompositeRunLoopObserver->schedule(&RunLoop::mainSingleton());
-
     WTFEmitSignpost(this, DidRenderFrame, "reasons: %s", reasonsToString(reasons).ascii().data());
 
     if (m_context)
@@ -1178,13 +1175,22 @@ void ThreadedCompositor::renderLayerTree()
     m_surface->didRenderFrame(targetContents);
     m_surface->sendFrame();
 
+    // Once the frame is sent: its time is when what it rendered can first be shown.
+    if (shouldNotifiyDidComposite) {
+        {
+            Locker locker { m_state.lock };
+            m_state.renderingUpdateFrameTime = MonotonicTime::now();
+        }
+        m_didCompositeRunLoopObserver->schedule(&RunLoop::mainSingleton());
+    }
+
     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
         if (m_layerTreeHost)
             m_layerTreeHost->didRenderFrame();
     });
 }
 
-void ThreadedCompositor::requestCompositionForRenderingUpdate(Function<void()>&& didCompositeFunction)
+void ThreadedCompositor::requestCompositionForRenderingUpdate(Function<void(MonotonicTime)>&& didCompositeFunction)
 {
     ASSERT(RunLoop::isMain());
     Locker locker { m_state.lock };
@@ -1278,13 +1284,15 @@ RunLoop* ThreadedCompositor::runLoop()
 void ThreadedCompositor::didCompositeRunLoopObserverFired()
 {
     m_didCompositeRunLoopObserver->invalidate();
-    Function<void()> didCompositeFunction;
+    Function<void(MonotonicTime)> didCompositeFunction;
+    MonotonicTime frameTime;
     {
         Locker locker { m_state.lock };
         didCompositeFunction = std::exchange(m_state.didCompositeRenderingUpdateFunction, nullptr);
+        frameTime = m_state.renderingUpdateFrameTime;
     }
     if (didCompositeFunction)
-        didCompositeFunction();
+        didCompositeFunction(frameTime);
 }
 
 void ThreadedCompositor::updateSceneAttributes(const IntSize& size, float deviceScaleFactor)
