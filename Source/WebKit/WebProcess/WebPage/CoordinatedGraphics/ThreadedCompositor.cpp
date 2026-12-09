@@ -593,8 +593,6 @@ static int packExportShelves(Vector<std::pair<const ExportPartToPlace*, IntRect>
     int shelf = 0;
     for (auto* part : parts) {
         int w = std::min(part->stored.width() + headroom, width);
-        // planExportedLayers() splits a part longer than the page is wide.
-        RELEASE_ASSERT(part->stored.width() <= width);
         if (x + w > width) {
             x = 0;
             y += shelf + s_exportGutter;
@@ -754,15 +752,17 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
             }
             toPlace.append({ i, s_exportImagePart, IntRect(IntPoint(), stored), false, stored, WTF::move(damage), true, imageID });
         }
-        // A part longer than the page is wide (stored turned or not) is
-        // split along its length, so every slot fits a shelf (#65).
+        // A part larger than the page is wide (or than the GPU's largest
+        // texture), either way, is stored in tiles at most that both ways,
+        // from its corner (as WebKit's tiled backing stores grid a layer,
+        // capped at the texture size), so every tile, turned or not, fits a
+        // shelf (#65).
         Vector<IntRect, 4> parts;
+        const int tile = m_maxTextureSize > 0 ? std::min(size.width(), m_maxTextureSize) : size.width();
         for (const auto& part : layer.parts) {
-            bool turned = part.height() > part.width();
-            int length = turned ? part.height() : part.width();
-            for (int at = 0; at < length; at += size.width()) {
-                int piece = std::min(size.width(), length - at);
-                parts.append(turned ? IntRect(part.x(), part.y() + at, part.width(), piece) : IntRect(part.x() + at, part.y(), piece, part.height()));
+            for (int y = 0; y < part.height(); y += tile) {
+                for (int x = 0; x < part.width(); x += tile)
+                    parts.append(intersection(part, IntRect(part.x() + x, part.y() + y, tile, tile)));
             }
         }
         // A part that is where it was keeps its index, and so its slot,
@@ -889,9 +889,10 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     for (const auto& [part, capacity] : placed) {
         auto& planned = m_exportPlan[part->exportIndex];
         // The page and its export area are one buffer, one texture: a part
-        // whose slot would make it taller than the GPU can sample is not
-        // stored, and its entry says so (no silent limit).
-        if (m_maxTextureSize > 0 && capacity.maxY() > m_maxTextureSize) {
+        // whose slot would make it taller than the GPU can sample, or wider
+        // than the page (tiled above, so none), is not stored, and its entry
+        // says so (no silent limit, no crash).
+        if (part->stored.width() > size.width() || (m_maxTextureSize > 0 && capacity.maxY() > m_maxTextureSize)) {
             planned.entry.unrepresented |= OptionSet { SkiaCompositingLayer::Exported::Unrepresented::Size }.toRaw();
             if (part->isImage)
                 planned.entry.image = std::nullopt;
