@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 Igalia S.L.
+ * Copyright (C) 2026 Bruma contributors
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
