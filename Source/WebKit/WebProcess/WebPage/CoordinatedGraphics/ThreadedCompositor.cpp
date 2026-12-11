@@ -666,7 +666,8 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     rootLayer.setTransform(matrix);
     Vector<SkiaCompositingLayer::Exported> exported;
     Vector<SkiaCompositingLayer::ExportedGroup> groups;
-    rootLayer.collectExportedLayers(exported, groups, matrix.m11());
+    m_exportScale = matrix.m11();
+    rootLayer.collectExportedLayers(exported, groups, m_exportScale);
     m_exportGroups = groups.map([](const auto& group) {
         ExportedLayerGroup out;
         out.parent = group.parent;
@@ -1038,6 +1039,7 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
     m_exportPlan.clear();
     table.stamp = m_exportStamp;
     table.contentsSeen = SkiaHoleContentScope::seen();
+    table.scale = m_exportScale;
     table.groups = std::exchange(m_exportGroups, { });
     m_surface->setExportedLayers(WTF::move(table));
 

@@ -440,7 +440,7 @@ static void setLayers(WPEBuffer* buffer, ExportedLayerTable&& table)
         setRect(group.saveRect, entry.save_rect);
         return entry;
     });
-    wpe_buffer_set_layers(buffer, layers.span().data(), layers.size(), groups.span().data(), groups.size(), table.stamp, table.contentsSeen);
+    wpe_buffer_set_layers(buffer, layers.span().data(), layers.size(), groups.span().data(), groups.size(), table.stamp, table.contentsSeen, table.scale);
 }
 
 void AcceleratedBackingStore::renderPendingBuffer()

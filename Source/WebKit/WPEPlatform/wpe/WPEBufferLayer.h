@@ -45,7 +45,7 @@ G_BEGIN_DECLS
  * (wpe_buffer_get_layers_version()) before it reads any layers: with another
  * one, it would misread them.
  */
-#define WPE_BUFFER_LAYERS_VERSION 6
+#define WPE_BUFFER_LAYERS_VERSION 7
 
 /**
  * WPEBufferLayerUnrepresented:

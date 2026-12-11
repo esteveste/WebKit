@@ -68,6 +68,7 @@ struct WPEBufferLayerTable {
     Vector<CString> names;
     guint64 stamp { 0 };
     guint64 contentsSeen { 0 };
+    double scale { 1 };
 
     template<typename T> static void copy(const T*& array, size_t count, Vector<Vector<T>>& copies)
     {
@@ -482,6 +483,7 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
  * @stamp: the page's stamp on the frame (wpe_buffer_get_layers_stamp()), or 0
  * @contents_seen: the newest content frame the page had been given for any
  *   hole when it composited the frame (wpe_buffer_get_layers_contents_seen())
+ * @scale: the device scale the frame was painted at (wpe_buffer_get_layers_scale())
  *
  * Set the layers of the frame @buffer holds: what the page painted apart
  * into it, and where it left room for the embedder's content, with the
@@ -490,7 +492,7 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
  * them replaces the previous ones, so a buffer never carries an older
  * frame's.
  */
-void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount, const WPEBufferLayerGroup* groups, guint groupsCount, guint64 stamp, guint64 contentsSeen)
+void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount, const WPEBufferLayerGroup* groups, guint groupsCount, guint64 stamp, guint64 contentsSeen, double scale)
 {
     g_return_if_fail(WPE_IS_BUFFER(buffer));
     g_return_if_fail(layers || !layersCount);
@@ -499,6 +501,7 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
     WPEBufferLayerTable table;
     table.stamp = stamp;
     table.contentsSeen = contentsSeen;
+    table.scale = scale > 0 ? scale : 1;
     if (layersCount)
         table.layers = Vector<WPEBufferLayer>(unsafeMakeSpan(layers, layersCount));
     for (auto& layer : table.layers) {
@@ -592,6 +595,26 @@ guint64 wpe_buffer_get_layers_contents_seen(WPEBuffer* buffer)
     g_return_val_if_fail(WPE_IS_BUFFER(buffer), 0);
 
     return buffer->priv->layers.contentsSeen;
+}
+
+/**
+ * wpe_buffer_get_layers_scale:
+ * @buffer: a #WPEBuffer
+ *
+ * Get the device scale the frame @buffer holds was painted at: its buffer
+ * pixels a layout pixel, which the sizes in its layers are in. It is the
+ * frame's own, as a buffer's scale is committed with it in Wayland
+ * (wl_surface.set_buffer_scale): a frame painted before the view's scale
+ * changed (wpe_toplevel_scale_changed()) can reach the embedder after it,
+ * and read at the view's new scale its sizes would be wrong.
+ *
+ * Returns: the scale, 1 for a frame that says none
+ */
+gdouble wpe_buffer_get_layers_scale(WPEBuffer* buffer)
+{
+    g_return_val_if_fail(WPE_IS_BUFFER(buffer), 1);
+
+    return buffer->priv->layers.scale;
 }
 
 /**

@@ -137,4 +137,5 @@ struct WebKit::ExportedLayerTable {
     Vector<WebKit::ExportedLayerGroup> groups;
     uint64_t stamp;
     uint64_t contentsSeen;
+    float scale;
 }
