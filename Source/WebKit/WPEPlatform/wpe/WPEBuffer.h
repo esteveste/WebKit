@@ -93,7 +93,8 @@ WPE_API void        wpe_buffer_set_layers           (WPEBuffer                  
                                                      guint                       n_groups,
                                                      guint64                     stamp,
                                                      guint64                     contents_seen,
-                                                     gdouble                     scale);
+                                                     gdouble                     scale,
+                                                     guint64                     document);
 WPE_API const WPEBufferLayer *wpe_buffer_get_layers (WPEBuffer                  *buffer,
                                                      guint                      *n_layers,
                                                      const WPEBufferLayerGroup **groups,
@@ -101,6 +102,7 @@ WPE_API const WPEBufferLayer *wpe_buffer_get_layers (WPEBuffer                  
 WPE_API guint64     wpe_buffer_get_layers_stamp     (WPEBuffer                  *buffer);
 WPE_API guint64     wpe_buffer_get_layers_contents_seen (WPEBuffer              *buffer);
 WPE_API gdouble     wpe_buffer_get_layers_scale     (WPEBuffer                  *buffer);
+WPE_API guint64     wpe_buffer_get_layers_document  (WPEBuffer                  *buffer);
 WPE_API guint       wpe_buffer_get_layers_version   (void);
 
 G_END_DECLS

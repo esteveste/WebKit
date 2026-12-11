@@ -36,6 +36,7 @@ struct ExportedLayerTable {
     uint64_t stamp { 0 }; // the page's (data-wpe-stamp), 0: none
     uint64_t contentsSeen { 0 }; // the newest hole content frame given when it was composited
     float scale { 1 }; // the device scale it was painted at: buffer pixels a layout pixel
+    uint64_t document { 0 }; // the document whose layers it paints (its identifier's low bits), 0: none
 };
 
 } // namespace WebKit

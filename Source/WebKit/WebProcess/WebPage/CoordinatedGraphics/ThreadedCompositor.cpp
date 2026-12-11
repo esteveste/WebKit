@@ -530,7 +530,7 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
     if (hasExportTable)
         paintExportedLayers(*canvas, size, pageDamage);
     else if (m_exportLayers)
-        m_surface->setExportedLayers({ { }, { }, m_exportStamp, SkiaHoleContentScope::seen(), m_exportScale });
+        m_surface->setExportedLayers({ { }, { }, m_exportStamp, SkiaHoleContentScope::seen(), m_exportScale, m_exportDocument });
 
     if (m_fpsCounter.drawsFPS)
         drawFPSCounter(*canvas);
@@ -1038,6 +1038,7 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
     }
     m_exportPlan.clear();
     table.stamp = m_exportStamp;
+    table.document = m_exportDocument;
     table.contentsSeen = SkiaHoleContentScope::seen();
     table.scale = m_exportScale;
     table.groups = std::exchange(m_exportGroups, { });
@@ -1141,8 +1142,10 @@ void ThreadedCompositor::renderLayerTree()
     // first, so the exports can be planned and the buffer sized for them.
     if (m_exportLayers) {
         // Its stamp first: the state taken after it holds all it stands for.
-        if (reasons.contains(CompositionReason::RenderingUpdate))
+        if (reasons.contains(CompositionReason::RenderingUpdate)) {
             m_exportStamp = m_sceneState->stamp();
+            m_exportDocument = m_sceneState->document();
+        }
         WTFBeginSignpost(this, FlushCompositingState);
         flushCompositingState(reasons);
         WTFEndSignpost(this, FlushCompositingState);

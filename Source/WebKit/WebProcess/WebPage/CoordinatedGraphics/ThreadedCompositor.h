@@ -162,6 +162,7 @@ private:
     // its own buffer, as tall as they need (none: the buffer is the page's).
     bool m_exportLayers { false };
     uint64_t m_exportStamp { 0 }; // the page's, in the state committed last
+    uint64_t m_exportDocument { 0 }; // the document that state was flushed from
     float m_exportScale { 1 }; // the device scale the planned frame is painted at
     int m_exportHeight { 0 };
     // Bruma (webkit-layers E1, #64): how a part's contents got to their

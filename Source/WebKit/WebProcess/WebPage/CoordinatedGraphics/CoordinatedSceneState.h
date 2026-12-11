@@ -72,6 +72,9 @@ public:
     // update flushed. Whether it changed.
     bool setStamp(uint64_t stamp) { return m_stamp.exchange(stamp) != stamp; }
     uint64_t stamp() const { return m_stamp.load(); }
+    // Bruma (#291): the document it was flushed from, likewise.
+    bool setDocument(uint64_t document) { return m_document.exchange(document) != document; }
+    uint64_t document() const { return m_document.load(); }
 
 private:
     CoordinatedSceneState();
@@ -89,6 +92,7 @@ private:
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_committedLayers;
     std::atomic<unsigned> m_pendingTiles { 0 };
     std::atomic<uint64_t> m_stamp { 0 };
+    std::atomic<uint64_t> m_document { 0 };
     Lock m_stateLock;
 };
 

@@ -189,6 +189,17 @@ static uint64_t exportStamp(const WebPage& page)
     return root ? parseInteger<uint64_t>(root->getAttribute(stampAttribute.get())).value_or(0) : 0;
 }
 
+// Bruma (#291): which document the main frame's layers are, for an embedder
+// to tell an old document's frames from a new one's whatever order they
+// reach it in: the document's identifier (a UUID, unique across processes,
+// so a process swap needs no counter of its own), 0 for none.
+static uint64_t exportDocument(const WebPage& page)
+{
+    RefPtr frameView = page.localMainFrameView();
+    RefPtr document = frameView ? frameView->frame().document() : nullptr;
+    return document ? document->identifier().object().low() : 0;
+}
+
 void LayerTreeHost::updateRendering()
 {
     invalidateRenderingUpdateRunLoopObserver();
@@ -239,6 +250,7 @@ void LayerTreeHost::updateRendering()
     // Bruma (sdk-mirror.md §4 step 3): a new stamp is composited even where
     // nothing else changed.
     didChangeSceneState |= m_sceneState->setStamp(exportStamp(page));
+    didChangeSceneState |= m_sceneState->setDocument(exportDocument(page));
     bool requestsComposition = m_compositionRequired || m_pendingResize || m_forceFrameSync || didChangeSceneState;
     if (requestsComposition)
         requestCompositionForRenderingUpdate();

@@ -138,4 +138,5 @@ struct WebKit::ExportedLayerTable {
     uint64_t stamp;
     uint64_t contentsSeen;
     float scale;
+    uint64_t document;
 }

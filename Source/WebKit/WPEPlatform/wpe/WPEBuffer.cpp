@@ -69,6 +69,7 @@ struct WPEBufferLayerTable {
     guint64 stamp { 0 };
     guint64 contentsSeen { 0 };
     double scale { 1 };
+    guint64 document { 0 };
 
     template<typename T> static void copy(const T*& array, size_t count, Vector<Vector<T>>& copies)
     {
@@ -484,6 +485,7 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
  * @contents_seen: the newest content frame the page had been given for any
  *   hole when it composited the frame (wpe_buffer_get_layers_contents_seen())
  * @scale: the device scale the frame was painted at (wpe_buffer_get_layers_scale())
+ * @document: the document whose layers the frame paints (wpe_buffer_get_layers_document()), or 0
  *
  * Set the layers of the frame @buffer holds: what the page painted apart
  * into it, and where it left room for the embedder's content, with the
@@ -492,7 +494,7 @@ int wpe_buffer_take_release_fence(WPEBuffer* buffer)
  * them replaces the previous ones, so a buffer never carries an older
  * frame's.
  */
-void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount, const WPEBufferLayerGroup* groups, guint groupsCount, guint64 stamp, guint64 contentsSeen, double scale)
+void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guint layersCount, const WPEBufferLayerGroup* groups, guint groupsCount, guint64 stamp, guint64 contentsSeen, double scale, guint64 document)
 {
     g_return_if_fail(WPE_IS_BUFFER(buffer));
     g_return_if_fail(layers || !layersCount);
@@ -502,6 +504,7 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
     table.stamp = stamp;
     table.contentsSeen = contentsSeen;
     table.scale = scale > 0 ? scale : 1;
+    table.document = document;
     if (layersCount)
         table.layers = Vector<WPEBufferLayer>(unsafeMakeSpan(layers, layersCount));
     for (auto& layer : table.layers) {
@@ -615,6 +618,26 @@ gdouble wpe_buffer_get_layers_scale(WPEBuffer* buffer)
     g_return_val_if_fail(WPE_IS_BUFFER(buffer), 1);
 
     return buffer->priv->layers.scale;
+}
+
+/**
+ * wpe_buffer_get_layers_document:
+ * @buffer: a #WPEBuffer
+ *
+ * Get which document the frame @buffer holds paints the layers of: a number
+ * that is the same for every frame of one document and differs for another
+ * (in this process or another). A load's commit and the old document's last
+ * frames can reach the embedder in either order (a frame is rendered on the
+ * compositing thread, and may wait for its fence), so an embedder that keeps
+ * state per document tells them apart by this, not by when they come.
+ *
+ * Returns: the document's number, 0 for a frame that says none
+ */
+guint64 wpe_buffer_get_layers_document(WPEBuffer* buffer)
+{
+    g_return_val_if_fail(WPE_IS_BUFFER(buffer), 0);
+
+    return buffer->priv->layers.document;
 }
 
 /**
