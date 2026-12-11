@@ -530,7 +530,7 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
     if (hasExportTable)
         paintExportedLayers(*canvas, size, pageDamage);
     else if (m_exportLayers)
-        m_surface->setExportedLayers({ { }, { }, m_exportStamp, SkiaHoleContentScope::seen() });
+        m_surface->setExportedLayers({ { }, { }, m_exportStamp, SkiaHoleContentScope::seen(), m_exportScale });
 
     if (m_fpsCounter.drawsFPS)
         drawFPSCounter(*canvas);
