@@ -196,9 +196,13 @@ void RunLoop::suspendFunctionDispatchForCurrentCycle()
 void RunLoop::threadWillExit()
 {
     m_currentIteration.clear();
+    // Destroyed outside the lock: a function's destructor can run any code,
+    // and code that reaches dispatch() on another thread while holding a lock
+    // of its own (an IPC connection closing) would wait on this one.
+    Deque<Function<void()>> nextIteration;
     {
         Locker locker { m_nextIterationLock };
-        m_nextIteration.clear();
+        nextIteration = std::exchange(m_nextIteration, { });
     }
 }
 
