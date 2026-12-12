@@ -35,6 +35,7 @@
 #if USE(COORDINATED_GRAPHICS) && USE(SKIA)
 #include "CoordinatedImageBackingStore.h"
 #include "CoordinatedPlatformLayerBuffer.h"
+#include "FloatQuad.h"
 #include "Region.h"
 #include "SkiaCompositingLayerFilters.h"
 #include "SkiaDamageRegion.h"
@@ -576,12 +577,19 @@ std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
             inPage.append({ end, reason });
         }
     };
+    // U2's W3 (#137, #85): glass the table cannot say, whose root is the
+    // page's, reads the page as its scope (arm 3): a chain with no steps, a
+    // mask image of its own, or a projection. (A chain the embedder cannot
+    // fold is said until its cost is measured, §6 Q4.)
+    auto unsayable = [](const SkiaCompositingLayer& layer) {
+        return !layer.m_backdrop.steps || (layer.m_mask && !layer.m_mask->m_clipPath) || !isAffine(layer.m_transforms.combined);
+    };
     // Its scope in `scopes` (its ancestors), if it is glass the page draws.
     auto glassScope = [&](const SkiaCompositingLayer& layer) -> const Scope* {
         if (!layer.m_backdrop.filter || layer.hidesSubtree() || !layer.m_parent)
             return nullptr;
         Ref root = layer.m_parent->backdropRoot();
-        if (root.ptr() == this)
+        if (root.ptr() == this && !unsayable(layer))
             return nullptr;
         for (size_t i = scopes.size(); i--;) {
             if (scopes[i].layer->m_exportCaptured)
@@ -595,7 +603,7 @@ std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
         layer.m_exportPaintIndex = next++;
         layer.m_exportKeptUnit = { };
         if (const auto* scope = glassScope(layer))
-            keep(*scope, scope->layer, layer.m_exportPaintIndex, Unrepresented::Backdrop);
+            keep(*scope, scope->layer == this ? nullptr : scope->layer, layer.m_exportPaintIndex, Unrepresented::Backdrop);
         const bool childrenInExport = inExport || layer.m_exportID;
         auto* childrenGroup = !childrenInExport && &layer != this && (layer.opacity() < 1 || layer.appliesGroupEffect() || layer.m_exportCaptured) ? &layer : group;
         scopes.append({ &layer, childrenInExport, childrenGroup });
@@ -1666,8 +1674,22 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         // its pixels).
         auto onPage = [&](const auto& rects) {
             Region region;
-            for (const auto& rect : rects)
-                region.unite(enclosingIntRect(m_transforms.combined.mapRect(FloatRect(rect))));
+            for (const auto& rect : rects) {
+                if (isAffine(m_transforms.combined)) {
+                    region.unite(enclosingIntRect(m_transforms.combined.mapRect(FloatRect(rect))));
+                    continue;
+                }
+                // U2's W3: projected (kept for glass it turns), its quad, not
+                // the quad's bounds.
+                const auto quad = m_transforms.combined.mapQuad(FloatQuad(FloatRect(rect)));
+                SkPathBuilder path;
+                path.moveTo(quad.p1().x(), quad.p1().y());
+                path.lineTo(quad.p2().x(), quad.p2().y());
+                path.lineTo(quad.p3().x(), quad.p3().y());
+                path.lineTo(quad.p4().x(), quad.p4().y());
+                path.close();
+                region.unite(SkiaUtilities::regionForPath(path.detach(), enclosingIntRect(quad.boundingBox())));
+            }
             for (const auto& [clip, matrix] : own.clips)
                 region.intersect(SkiaUtilities::regionForPath(SkPath::RRect(SkRRect(clip)).makeTransform(SkM44(onPlane(matrix)).asM33()), region.bounds()));
             for (const auto& [path, matrix] : own.clipPaths)
