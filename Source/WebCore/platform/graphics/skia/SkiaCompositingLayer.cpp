@@ -1350,7 +1350,10 @@ void SkiaCompositingLayer::paintBackdrop(SkCanvas& canvas, PaintContext& context
         SetForScope scopedBlendMode(context.blendMode, std::nullopt);
         SetForScope scopedReplicaTransform(context.accumulatedReplicaTransform, TransformationMatrix());
         SetForScope scopedSkipAfterBackdrop(context.skipAfterBackdrop, false);
-        backdropRoot()->paintSelfAndChildren(canvas, context);
+        // The nearest backdrop root above it (Filter Effects 2): a layer with
+        // glass in it is one itself, which would stop at once and read nothing.
+        Ref root = m_parent ? m_parent->backdropRoot() : backdropRoot();
+        root->paintSelfAndChildren(canvas, context);
     };
 
     // A layer plane that maps to zero area paints nothing - so we can skip the subtree paint.
