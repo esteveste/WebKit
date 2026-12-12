@@ -599,6 +599,26 @@ std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
         }
         return nullptr;
     };
+    // U2's W4 (#137): a projected export or hole under an ancestor's clip
+    // that the table cannot carry under its projection (a clip path, a
+    // rounded clip: resolveExportedClips() says those CLIP; a plain rect one
+    // stays a rect on the page) cannot be placed by the embedder: an export
+    // is kept in its scope, as a blend's (painted there whole), and a hole
+    // composited, both for CLIP. The same rule as the walk's, decided first.
+    auto clipUnderProjection = [&](const SkiaCompositingLayer& layer) {
+        if (isAffine(layer.m_transforms.combined))
+            return false;
+        for (const auto& scope : scopes) {
+            const auto& clipper = *scope.layer;
+            if (&clipper == this || clipper.m_preserves3D)
+                continue;
+            if (clipper.m_mask && clipper.m_mask->m_clipPath)
+                return true;
+            if (clipper.m_contentsRectClipsDescendants && clipper.m_contentsClippingRect.hasNonZeroRadii())
+                return true;
+        }
+        return false;
+    };
     auto number = [&](auto& self, SkiaCompositingLayer& layer, bool inExport, SkiaCompositingLayer* group) -> void {
         layer.m_exportPaintIndex = next++;
         layer.m_exportKeptUnit = { };
@@ -611,6 +631,12 @@ std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
             self(self, child.get(), childrenInExport, childrenGroup);
             if (blends(child.get()))
                 keep(scopes.last(), childrenGroup, next - 1, Unrepresented::Blend);
+            if (!childrenInExport && !child->hidesSubtree() && (child->m_exportID || (child->m_exportHoleID && !child->m_exportHoleIsPicture)) && clipUnderProjection(child.get())) {
+                if (child->m_exportID)
+                    keep(scopes.last(), childrenGroup, next - 1, Unrepresented::Clip);
+                else
+                    inExports.append({ child->m_exportPaintIndex, child->m_exportPaintIndex, Unrepresented::Clip });
+            }
         }
         scopes.removeLast();
     };
