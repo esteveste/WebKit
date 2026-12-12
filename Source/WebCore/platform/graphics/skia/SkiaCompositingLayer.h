@@ -349,11 +349,11 @@ public:
     // Whether a window (an export or a hole) is in it, and one the embedder
     // draws.
     std::pair<bool, bool> markCompositedHoles(OptionSet<Exported::Unrepresented> above);
-    // #163 (K5b): what a blend mode reads, in paint order, before the walk:
-    // the windows there composited, and what the page paints there kept in
-    // its own area or painted whole with the blend's group.
-    std::optional<unsigned> markBlendBackdrops();
-    void keepBlendBackdrops(std::optional<unsigned> end);
+    // #163 (K5b): what a keeper (a blend mode) reads, in paint order, before
+    // the walk: the windows there composited, and what the page paints there
+    // kept in its own area or painted whole with the keeper's scope.
+    std::optional<unsigned> markKeptInPaint();
+    void keepInPage(std::optional<unsigned> end);
     // Paints this layer and its subtree (its own content alone if it
     // preserves 3D) in its own pixels, without its own opacity, into the
     // canvas: of a segmented one, only what `segment` holds.
@@ -736,9 +736,9 @@ private:
     OptionSet<Exported::Unrepresented> m_holeEffects; // #168 (K4): why the page composites its hole (none: it does not)
     bool m_exportUnit { false }; // #164 (K5a): painted whole with the windows in it, a paint root
     unsigned m_exportPaintIndex { 0 }; // #163 (K5b): its place in the paint order, before the walk
-    bool m_exportBlendRead { false }; // #163 (K5b): a blend reads it: its window is composited
-    bool m_exportBlendUnit { false }; // #163 (K5b): a group a blend in it reads: painted whole
-    bool m_exportBlendBackdrop { false }; // #163 (K5b): before a blend, kept in the page's own area
+    OptionSet<Exported::Unrepresented> m_exportKeptRead; // #163 (K5b): a keeper reads it (why): its window is composited
+    OptionSet<Exported::Unrepresented> m_exportKeptUnit; // #163 (K5b): a scope a keeper in it reads (why): painted whole
+    bool m_exportKeptInPage { false }; // #163 (K5b): before a keeper, kept in the page's own area
     uint64_t m_exportBackdropID { 0 }; // Bruma (webkit-layers step 5)
     std::optional<FloatRect> m_exportFixedImagePaint; // Bruma (webkit-layers step 5)
     FloatRect m_exportFixedImageTile;
