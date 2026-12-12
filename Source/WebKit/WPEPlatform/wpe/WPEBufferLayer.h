@@ -45,7 +45,7 @@ G_BEGIN_DECLS
  * (wpe_buffer_get_layers_version()) before it reads any layers: with another
  * one, it would misread them.
  */
-#define WPE_BUFFER_LAYERS_VERSION 8
+#define WPE_BUFFER_LAYERS_VERSION 9
 
 /**
  * WPEBufferLayerUnrepresented:
@@ -59,7 +59,9 @@ G_BEGIN_DECLS
  *   say (a filter with no #WPEBufferLayerFilter, a drop-shadow(); glass in
  *   an export that its map turns or stretches, or that has a mask image of
  *   its own; glass under a backdrop root above its layer, whose content it
- *   reads rather than what is behind on the screen)
+ *   reads rather than what is behind on the screen, while a window there has
+ *   no content for the page to composite: with content, that root is painted
+ *   whole with its windows, which then say this as why they are composited)
  * @WPE_BUFFER_LAYER_UNREPRESENTED_ORDER: content the page paints above the
  *   layer that the table's order puts below it: content that stays in the
  *   page, or planes of a 3D rendering context that cross the layer's, which
@@ -114,7 +116,8 @@ typedef enum {
  *   drawn
  * @WPE_BUFFER_LAYER_CONTENT_WANTED: something else applies to the hole (a
  *   filter, a mask image, a blend mode or a reflection, on it or on an
- *   ancestor), so the page would composite its content, but it has none; the
+ *   ancestor; or a blend mode or a backdrop-filter the page draws reads it),
+ *   so the page would composite its content, but it has none; the
  *   hole is laid out as one the embedder draws, and @unrepresented says what
  *   the embedder would draw without
  * @WPE_BUFFER_LAYER_CONTENT_DRAWN: the page composited the embedder's content

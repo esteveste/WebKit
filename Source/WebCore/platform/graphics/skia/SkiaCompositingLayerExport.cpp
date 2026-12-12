@@ -531,6 +531,17 @@ std::pair<bool, bool> SkiaCompositingLayer::markCompositedHoles(OptionSet<Export
 // What it reaches gets the keeper's reason (m_exportKeptRead), which a hole
 // says. The blends a group carries (plus-lighter, D12) are the embedder's,
 // but a frame's own: an export is no group.
+// U2 (K6, #101): glass is a keeper too, where the page draws it: its scope
+// is the backdrop root above it (its parent's: its own layer is one when
+// glass is in it, but its own glass reads above it), and it reads up to its
+// own content. Where that root is the page's, it reads the screen, and the
+// embedder draws it from there (the table's glass). Arm 2's unit is the root
+// itself (WebKit's own surface for it, RenderLayerCompositor's
+// GraphicalEffect reason for isBackdropRoot). A view transition's capture
+// is no scope, nor is what is above one (the pseudo-elements that host the
+// root's capture, an opacity and plus-lighter): the theme fade would
+// composite every window; glass there is the group picture's (#213), or
+// said.
 std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
 {
     using Unrepresented = Exported::Unrepresented;
@@ -565,9 +576,26 @@ std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
             inPage.append({ end, reason });
         }
     };
+    // Its scope in `scopes` (its ancestors), if it is glass the page draws.
+    auto glassScope = [&](const SkiaCompositingLayer& layer) -> const Scope* {
+        if (!layer.m_backdrop.filter || layer.hidesSubtree() || !layer.m_parent)
+            return nullptr;
+        Ref root = layer.m_parent->backdropRoot();
+        if (root.ptr() == this)
+            return nullptr;
+        for (size_t i = scopes.size(); i--;) {
+            if (scopes[i].layer->m_exportCaptured)
+                return nullptr;
+            if (scopes[i].layer == root.ptr())
+                return &scopes[i];
+        }
+        return nullptr;
+    };
     auto number = [&](auto& self, SkiaCompositingLayer& layer, bool inExport, SkiaCompositingLayer* group) -> void {
         layer.m_exportPaintIndex = next++;
         layer.m_exportKeptUnit = { };
+        if (const auto* scope = glassScope(layer))
+            keep(*scope, scope->layer, layer.m_exportPaintIndex, Unrepresented::Backdrop);
         const bool childrenInExport = inExport || layer.m_exportID;
         auto* childrenGroup = !childrenInExport && &layer != this && (layer.opacity() < 1 || layer.appliesGroupEffect() || layer.m_exportCaptured) ? &layer : group;
         scopes.append({ &layer, childrenInExport, childrenGroup });
