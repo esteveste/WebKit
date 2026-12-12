@@ -619,6 +619,29 @@ std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
         }
         return false;
     };
+    // U2's V5 (#186): what its subtree paints after a window or a frame in
+    // it is an overlay, and the table says its clip path (CLIP) rather than
+    // the embedder drawing it. Such a clipper outside every export is a unit
+    // (arm 2): painted whole with its clip, its windows composited.
+    auto overlayUnder = [](const SkiaCompositingLayer& clipper) {
+        bool apart = false;
+        auto walk = [&](const auto& self, const SkiaCompositingLayer& layer) -> bool {
+            if (layer.hidesSubtree())
+                return false;
+            if (layer.m_exportID || layer.m_exportHoleID) {
+                apart = true;
+                return false;
+            }
+            if (apart && layer.hasVisiblePaintableContent())
+                return true;
+            return std::ranges::any_of(layer.m_children, [&](const auto& child) {
+                return self(self, child.get());
+            });
+        };
+        return std::ranges::any_of(clipper.m_children, [&](const auto& child) {
+            return walk(walk, child.get());
+        });
+    };
     auto number = [&](auto& self, SkiaCompositingLayer& layer, bool inExport, SkiaCompositingLayer* group) -> void {
         layer.m_exportPaintIndex = next++;
         layer.m_exportKeptUnit = { };
@@ -638,6 +661,8 @@ std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
                     inExports.append({ child->m_exportPaintIndex, child->m_exportPaintIndex, Unrepresented::Clip });
             }
         }
+        if (!childrenInExport && &layer != this && layer.m_mask && layer.m_mask->m_clipPath && overlayUnder(layer))
+            layer.m_exportKeptUnit.add(Unrepresented::Clip);
         scopes.removeLast();
     };
     number(number, *this, false, nullptr);
