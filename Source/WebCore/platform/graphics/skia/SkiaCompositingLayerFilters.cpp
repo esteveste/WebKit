@@ -155,6 +155,42 @@ std::optional<Vector<Step>> steps(const FilterOperations& filterOperations)
     return out;
 }
 
+// Whether a matrix maps every unpremultiplied colour in 0..1 into 0..1 (its
+// clamp then changes nothing), within rounding.
+static bool keepsTheCube(const std::array<float, 20>& m)
+{
+    constexpr float slack = 1e-4f;
+    for (unsigned corner = 0; corner < 16; ++corner) {
+        for (unsigned row = 0; row < 4; ++row) {
+            float v = m[row * 5 + 4];
+            for (unsigned k = 0; k < 4; ++k)
+                v += m[row * 5 + k] * ((corner >> k) & 1);
+            if (v < -slack || v > 1 + slack)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool foldable(const Vector<Step>& chain)
+{
+    // Past a matrix before the last that clamps, what follows is the
+    // embedder's second matrix: no blur, and no other such clamp.
+    bool clamped = false;
+    for (size_t i = 0; i < chain.size(); ++i) {
+        if (chain[i].kind == Step::Kind::Blur) {
+            if (clamped)
+                return false;
+            continue;
+        }
+        const bool clamps = i + 1 < chain.size() && !keepsTheCube(chain[i].values);
+        if (clamped && clamps)
+            return false;
+        clamped = clamped || clamps;
+    }
+    return true;
+}
+
 } // namespace SkiaCompositingLayerFilters
 } // namespace WebCore
 

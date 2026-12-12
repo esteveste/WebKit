@@ -58,6 +58,11 @@ struct Step {
 };
 // Every step of the chain, or none when one has no step (drop-shadow()).
 std::optional<Vector<Step>> steps(const FilterOperations&);
+// Whether an embedder can run the chain as one blur, then a colour matrix
+// and a second one, each clamped after it: a matrix that may take a colour
+// out of 0..1 before the last clamps it there, so after the first such one
+// no blur may follow, nor another. U2's W3 and Q4 (Bruma #85).
+bool foldable(const Vector<Step>&);
 
 } // namespace SkiaCompositingLayerFilters
 } // namespace WebCore

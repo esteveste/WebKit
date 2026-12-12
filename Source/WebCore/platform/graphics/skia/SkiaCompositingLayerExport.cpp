@@ -578,11 +578,12 @@ std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
         }
     };
     // U2's W3 (#137, #85): glass the table cannot say, whose root is the
-    // page's, reads the page as its scope (arm 3): a chain with no steps, a
-    // mask image of its own, or a projection. (A chain the embedder cannot
-    // fold is said until its cost is measured, §6 Q4.)
+    // page's, reads the page as its scope (arm 3): a chain with no steps or
+    // past what the embedder folds (Q4: rare chains; a common one with a
+    // clamp in the middle is the embedder's second matrix, measured), a
+    // mask image of its own, or a projection.
     auto unsayable = [](const SkiaCompositingLayer& layer) {
-        return !layer.m_backdrop.steps || (layer.m_mask && !layer.m_mask->m_clipPath) || !isAffine(layer.m_transforms.combined);
+        return !layer.m_backdrop.steps || !SkiaCompositingLayerFilters::foldable(*layer.m_backdrop.steps) || (layer.m_mask && !layer.m_mask->m_clipPath) || !isAffine(layer.m_transforms.combined);
     };
     // Its scope in `scopes` (its ancestors), if it is glass the page draws.
     auto glassScope = [&](const SkiaCompositingLayer& layer) -> const Scope* {
