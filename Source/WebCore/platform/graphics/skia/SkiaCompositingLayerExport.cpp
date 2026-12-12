@@ -1408,6 +1408,11 @@ std::optional<FloatRect> SkiaCompositingLayer::exportCutAround(const ExportAnces
 {
     const auto& root = withSelf.paintRoot;
     const auto toRoot = onPlane(paintTransform());
+    // #191 (U2's W7a): a hole whose element paints a background keeps it
+    // under the window, as a <video>'s shows through its transparent
+    // pixels and where nothing of it is drawn yet.
+    if (m_exportHoleBackground)
+        return std::nullopt;
     if (root.opacityBelow != 1 || withSelf.innerClipPaths.size() > root.clipPathsToIt || !isAxisAligned(toRoot))
         return std::nullopt;
     auto square = [](const FloatRoundedRect& clip) {

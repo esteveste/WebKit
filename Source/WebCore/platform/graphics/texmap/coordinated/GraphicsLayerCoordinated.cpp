@@ -302,10 +302,11 @@ void GraphicsLayerCoordinated::setExportBackdropID(uint64_t backdropID)
 // layer's coordinates (set by RenderLayerBacking with its geometry), and
 // (step 3) the size its layout asks of the content and the content's natural
 // size it was laid out for.
-void GraphicsLayerCoordinated::setExportHoleContents(const std::optional<FloatRect>& rect, const FloatRoundedRect& clip, const FloatSize& request, const std::optional<FloatSize>& natural)
+void GraphicsLayerCoordinated::setExportHoleContents(const std::optional<FloatRect>& rect, const FloatRoundedRect& clip, const FloatSize& request, const std::optional<FloatSize>& natural, bool background)
 {
-    if (m_exportHoleContents == rect && m_exportHoleClip == clip && m_exportHoleRequest == request && m_exportHoleNatural == natural)
+    if (m_exportHoleContents == rect && m_exportHoleClip == clip && m_exportHoleRequest == request && m_exportHoleNatural == natural && m_exportHoleBackground == background)
         return;
+    m_exportHoleBackground = background;
     m_exportHoleContents = rect;
     m_exportHoleClip = clip;
     m_exportHoleRequest = request;
@@ -1224,7 +1225,7 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
         m_platformLayer->setOpacity(m_opacity);
 
     if (m_pendingChanges.contains(Change::Export)) {
-        m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural, m_exportBackdropID);
+        m_platformLayer->setExportID(m_exportID, m_exportHoleID, m_exportHoleContents, m_exportHoleClip, m_exportHoleRequest, m_exportHoleNatural, m_exportHoleBackground, m_exportBackdropID);
         m_platformLayer->setExportCapture(m_exportCaptured, m_exportSave, m_exportSaveRect, m_exportHoleIsPicture);
         PlatformImagePtr filtered = m_exportFixedImageFiltered ? m_exportFixedImageFiltered->platformImage() : PlatformImagePtr { };
         m_platformLayer->setExportFixedImage(m_exportFixedImagePaint, m_exportFixedImageTile, m_exportFixedImageClip, WTF::move(filtered), m_exportFixedImageExact, m_exportFixedUnhandled);

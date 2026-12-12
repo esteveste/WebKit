@@ -1611,7 +1611,8 @@ static void updateExportBox(RenderLayerModelObject& renderer, GraphicsLayer* gra
     std::optional<FloatSize> natural;
     if (replaced && !is<RenderWidget>(*replaced))
         natural = FloatSize(replaced->intrinsicSize());
-    layer->setExportHoleContents(contentsBox, clip, FloatSize(box->contentBoxRect().size()), natural);
+    // #191: its own background, painted under the window.
+    layer->setExportHoleContents(contentsBox, clip, FloatSize(box->contentBoxRect().size()), natural, box->hasBackground());
 #else
     UNUSED_PARAM(renderer);
     UNUSED_PARAM(graphicsLayer);

@@ -125,8 +125,10 @@ public:
     // content goes, and its clip, in layer coordinates (0: not a hole); step
     // 3: the size its layout asks of the content, and the content's natural
     // size it was laid out for (a replaced element's), in CSS pixels.
-    void setExportHole(uint64_t id, const FloatRect& contents, const FloatRoundedRect& clip, const FloatSize& request, const std::optional<FloatSize>& natural)
+    // #191: and whether its element paints a background under its content.
+    void setExportHole(uint64_t id, const FloatRect& contents, const FloatRoundedRect& clip, const FloatSize& request, const std::optional<FloatSize>& natural, bool background)
     {
+        m_exportHoleBackground = background;
         m_exportHoleID = id;
         m_exportHoleContents = contents;
         m_exportHoleClip = clip;
@@ -754,6 +756,7 @@ private:
     FloatRoundedRect m_exportHoleClip;
     FloatSize m_exportHoleRequest;
     std::optional<FloatSize> m_exportHoleNatural;
+    bool m_exportHoleBackground { false }; // #191
     bool m_paintingAsExportRoot { false }; // its own opacity is the embedder's
     // Bruma (step 5): under its paint root, the segment its own content is
     // in, and the last one its subtree reaches (in paint order).
