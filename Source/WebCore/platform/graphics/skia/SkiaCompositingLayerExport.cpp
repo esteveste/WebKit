@@ -660,6 +660,13 @@ std::optional<unsigned> SkiaCompositingLayer::markKeptInPaint()
                 else
                     inExports.append({ child->m_exportPaintIndex, child->m_exportPaintIndex, Unrepresented::Clip });
             }
+            // U2's W5 (#167, #299): an export at an opacity below 1 with its
+            // own glass is one group in CSS (the backdrop, then what is over
+            // it, its windows too, composited once at the opacity); the
+            // table would draw the glass and the rest apart, each at it. Kept
+            // in its scope, painted whole there, its windows composited.
+            if (!childrenInExport && !child->hidesSubtree() && child->m_exportID && child->opacity() < 1 && child->m_backdrop.filter)
+                keep(scopes.last(), childrenGroup, next - 1, Unrepresented::Group);
         }
         if (!childrenInExport && &layer != this && layer.m_mask && layer.m_mask->m_clipPath && overlayUnder(layer))
             layer.m_exportKeptUnit.add(Unrepresented::Clip);
