@@ -830,6 +830,8 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
 
     Vector<std::pair<const ExportPartToPlace*, IntRect>> placed;
     Vector<const ExportPartToPlace*> unplaced;
+    // A gutter between the page and the first shelf too (#235): a slot's top edge is not sampled with the page's last row.
+    const int areaTop = size.height() + s_exportGutter;
     int bottom = size.height();
     for (const auto& part : toPlace) {
         if (auto* slot = previous(part)) {
@@ -840,14 +842,14 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     }
     if (!unplaced.isEmpty() && placed.isEmpty()) {
         // Nothing to keep: packed tight (room to grow is for a part that outgrew its slot).
-        packExportShelves(placed, WTF::move(unplaced), size.width(), size.height(), 0);
+        packExportShelves(placed, WTF::move(unplaced), size.width(), areaTop, 0);
     } else if (!unplaced.isEmpty()) {
         Vector<const ExportPartToPlace*> all;
         for (const auto& part : toPlace)
             all.append(&part);
         Vector<std::pair<const ExportPartToPlace*, IntRect>> fresh;
-        int freshBottom = packExportShelves(fresh, WTF::move(all), size.width(), size.height(), 0);
-        int start = bottom > size.height() ? bottom + s_exportGutter : bottom;
+        int freshBottom = packExportShelves(fresh, WTF::move(all), size.width(), areaTop, 0);
+        int start = bottom > size.height() ? bottom + s_exportGutter : areaTop;
         Vector<std::pair<const ExportPartToPlace*, IntRect>> added;
         int addedBottom = packExportShelves(added, WTF::move(unplaced), size.width(), start, s_exportHeadroom);
         if (addedBottom - size.height() > (freshBottom - size.height()) * 3 / 2 + 64) {
@@ -856,9 +858,20 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
             Vector<const ExportPartToPlace*> again;
             for (const auto& part : toPlace)
                 again.append(&part);
-            packExportShelves(placed, WTF::move(again), size.width(), size.height(), s_exportHeadroom);
+            packExportShelves(placed, WTF::move(again), size.width(), areaTop, s_exportHeadroom);
         } else
             placed.appendVector(added);
+    }
+    // A pack past the GPU's largest texture is packed afresh, with room to grow, then tight: a part is left out
+    // only when no pack holds it (#235).
+    for (int headroom : { s_exportHeadroom, 0 }) {
+        if (m_maxTextureSize <= 0 || !placed.containsIf([&](auto& entry) { return entry.second.maxY() > m_maxTextureSize; }))
+            break;
+        placed.clear();
+        Vector<const ExportPartToPlace*> all;
+        for (const auto& part : toPlace)
+            all.append(&part);
+        packExportShelves(placed, WTF::move(all), size.width(), areaTop, headroom);
     }
 
     // Each part's contents version: the one it had while nothing in it
@@ -902,10 +915,11 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
     for (const auto& [part, capacity] : placed) {
         auto& planned = m_exportPlan[part->exportIndex];
         // The page and its export area are one buffer, one texture: a part
-        // whose slot would make it taller than the GPU can sample, or wider
-        // than the page (tiled above, so none), is not stored, and its entry
-        // says so (no silent limit, no crash).
-        if (part->stored.width() > size.width() || (m_maxTextureSize > 0 && capacity.maxY() > m_maxTextureSize)) {
+        // whose slot would make it taller than the GPU can sample is not
+        // stored, and its entry says so (no silent limit, no crash). None is
+        // wider than the page: tiled above.
+        ASSERT(part->stored.width() <= size.width());
+        if (m_maxTextureSize > 0 && capacity.maxY() > m_maxTextureSize) {
             planned.entry.unrepresented |= OptionSet { SkiaCompositingLayer::Exported::Unrepresented::Size }.toRaw();
             if (part->isImage)
                 planned.entry.image = std::nullopt;
@@ -923,6 +937,10 @@ void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, 
         m_exportHeight = 0;
     else if (needed > m_exportHeight || needed + 256 < m_exportHeight)
         m_exportHeight = (needed + 63) / 64 * 64;
+    // Never past the GPU's largest texture (#235): every slot is within it,
+    // so this cuts only the rounding and the height kept.
+    if (m_maxTextureSize > 0)
+        m_exportHeight = std::min(m_exportHeight, std::max(m_maxTextureSize - size.height(), 0));
 }
 
 // Each planned part painted alone into its slot: the export's subtree, clipped
