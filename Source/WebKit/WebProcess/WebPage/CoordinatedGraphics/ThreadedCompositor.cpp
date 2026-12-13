@@ -661,6 +661,15 @@ static ExportedLayerClip exportedClip(const std::optional<FloatRoundedRect>& rec
 void ThreadedCompositor::planExportedLayers(const TransformationMatrix& matrix, const IntSize& size)
 {
     m_exportPlan.clear();
+    // The slots are places in a buffer of the page's size: at another size
+    // (a new scale or screen) none is kept, and all are packed afresh, as
+    // CoordinatedBackingStoreProxy drops its tiles when their size or the
+    // contents scale changes. A slot kept from another size could lie past
+    // the buffer's edge (#322).
+    if (size != m_exportSlotsSize) {
+        m_exportSlots.clear();
+        m_exportSlotsSize = size;
+    }
 
     auto& rootLayer = m_sceneState->rootLayer().ensureSkiaTarget();
     rootLayer.setTransform(matrix);

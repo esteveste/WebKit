@@ -217,6 +217,7 @@ private:
         uint32_t imageID { 0 }; // step 5: the image it holds, if an image's
     };
     Vector<ExportSlot> m_exportSlots;
+    WebCore::IntSize m_exportSlotsSize; // the page's size they were planned in
     uint64_t m_exportVersions { 0 };
     // What each swapchain target holds: the slots and versions it was painted with.
     HashMap<uint64_t, Vector<std::pair<WebCore::IntRect, uint64_t>>> m_exportSlotsHeld;
