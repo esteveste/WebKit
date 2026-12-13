@@ -993,8 +993,19 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
             const auto& slot = part.slot;
             const auto& rect = part.rect;
             const auto matrix = toSlot(slot, rect, part.turned);
+            // A slot painted whole clears its capacity and the gutters around it first: nothing an earlier part
+            // left there is sampled at its edges (#235). Gutters belong to no slot.
+            IntRect cleared = slot;
+            for (const auto& kept : m_exportSlots) {
+                if (kept.slot == slot) {
+                    cleared = kept.capacity;
+                    break;
+                }
+            }
+            cleared.inflate(s_exportGutter);
+            cleared.intersect(IntRect(0, size.height(), size.width(), m_exportHeight));
             if (!part.changed)
-                changedInBuffer.append(slot);
+                changedInBuffer.append(cleared);
             else {
                 for (const auto& r : *part.changed) {
                     if (auto changed = inSlot(matrix, r, slot); !changed.isEmpty())
@@ -1014,6 +1025,12 @@ void ThreadedCompositor::paintExportedLayers(SkCanvas& canvas, const IntSize& si
                             rects.appendVector(changed);
                     }
                     region = WTF::move(rects);
+                }
+                if (!region) {
+                    canvas.save();
+                    canvas.clipRect(SkRect::MakeXYWH(cleared.x(), cleared.y(), cleared.width(), cleared.height()));
+                    canvas.clear(SK_ColorTRANSPARENT);
+                    canvas.restore();
                 }
                 canvas.save();
                 canvas.clipRect(SkRect::MakeXYWH(slot.x(), slot.y(), slot.width(), slot.height()));
