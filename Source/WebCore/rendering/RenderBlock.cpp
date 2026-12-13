@@ -2081,6 +2081,10 @@ bool RenderBlock::nodeAtPoint(const HitTestRequest& request, HitTestResult& resu
         // If we have clipping, then we can't have any spillout.
         bool useClip = (hasControlClip() || hasNonVisibleOverflow());
         bool checkChildren = !useClip || (hasControlClip() ? locationInContainer.intersects(controlClipRect(adjustedLocation)) : locationInContainer.intersects(overflowClipRect(adjustedLocation, OverlayScrollbarSizeRelevancy::IncludeOverlayScrollbarSize)));
+        if (checkChildren && hasNonVisibleOverflow() && style().border().hasBorderRadius()) {
+            // Its children are clipped to its inner rounded border too.
+            checkChildren = locationInContainer.intersects(BorderShape::shapeForBorderRect(style(), LayoutRect(adjustedLocation, borderBoxRect().size())).deprecatedInnerRoundedRect());
+        }
         if (checkChildren && hitTestChildren(request, result, locationInContainer, adjustedLocation, hitTestAction))
             return true;
 

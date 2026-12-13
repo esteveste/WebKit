@@ -4720,6 +4720,25 @@ void RenderLayer::clearAnchorScrollAdjustment()
         setNeedsCompositingGeometryUpdate();
 }
 
+// Whether a hit test location is inside the inner border of every layer whose rounded overflow clip clips this one,
+// up to rootLayer: the ones applyAncestorClippingForBorderRadius() clips painting to. Hit testing has no composited
+// scroller to clip for it, so it does not stop at one.
+static bool isInsideAncestorRoundedClips(const RenderLayer& layer, const RenderLayer* rootLayer, const HitTestLocation& hitTestLocation, BorderRadiusClippingRule rule)
+{
+    for (auto* ancestor = rule == IncludeSelfForBorderRadius ? &layer : layer.parent(); ancestor; ancestor = ancestor->parent()) {
+        // Border radii apply to boxes, not to SVG's model objects.
+        auto* box = ancestor->renderBox();
+        if (box && box->hasNonVisibleOverflow() && box->style().border().hasBorderRadius() && layer.ancestorLayerIsInContainingBlockChain(*ancestor)) {
+            LayoutRect borderBox { LayoutPoint { ancestor->offsetFromAncestor(rootLayer, RenderLayer::AdjustForColumns) }, box->borderBoxRect().size() };
+            if (!hitTestLocation.intersects(BorderShape::shapeForBorderRect(box->style(), borderBox).deprecatedInnerRoundedRect()))
+                return false;
+        }
+        if (ancestor == rootLayer)
+            break;
+    }
+    return true;
+}
+
 // hitTestLocation and hitTestRect are relative to rootLayer.
 // A 'flattening' layer is one preserves3D() == false.
 // transformState.m_accumulatedTransform holds the transform from the containing flattening layer.
@@ -4773,7 +4792,7 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
             ClipRectsContext clipRectsContext(rootLayer, RootRelativeClipRects, { ClipRectsOption::RespectOverflowClip });
             ClipRect clipRect = backgroundClipRect(clipRectsContext);
             // Test the enclosing clip now.
-            if (!clipRect.intersects(hitTestLocation))
+            if (!clipRect.intersects(hitTestLocation) || (clipRect.affectedByRadius() && !isInsideAncestorRoundedClips(*this, rootLayer, hitTestLocation, DoNotIncludeSelfForBorderRadius)))
                 return { };
         }
 
@@ -4861,7 +4880,9 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
         // Hit test with a temporary HitTestResult, because we only want to commit to 'result' if we know we're frontmost.
         HitTestResult tempResult(result.hitTestLocation());
         bool insideFragmentForegroundRect = false;
-        if (hitTestContentsForFragments(layerFragments, request, tempResult, hitTestLocation, HitTestFilter::Descendants, insideFragmentForegroundRect) && isHitCandidate()) {
+        bool insideRoundedClips = !std::ranges::any_of(layerFragments, [](auto& fragment) { return fragment.dirtyForegroundRect().affectedByRadius(); })
+            || isInsideAncestorRoundedClips(*this, rootLayer, hitTestLocation, IncludeSelfForBorderRadius);
+        if (insideRoundedClips && hitTestContentsForFragments(layerFragments, request, tempResult, hitTestLocation, HitTestFilter::Descendants, insideFragmentForegroundRect) && isHitCandidate()) {
             if (request.resultIsElementList())
                 result.append(tempResult, request);
             else
@@ -4896,7 +4917,9 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
     if (isSelfPaintingLayer()) {
         HitTestResult tempResult(result.hitTestLocation());
         bool insideFragmentBackgroundRect = false;
-        if (hitTestContentsForFragments(layerFragments, request, tempResult, hitTestLocation, HitTestFilter::Self, insideFragmentBackgroundRect) && isHitCandidate()) {
+        bool insideRoundedClips = !std::ranges::any_of(layerFragments, [](auto& fragment) { return fragment.dirtyBackgroundRect().affectedByRadius(); })
+            || isInsideAncestorRoundedClips(*this, rootLayer, hitTestLocation, DoNotIncludeSelfForBorderRadius);
+        if (insideRoundedClips && hitTestContentsForFragments(layerFragments, request, tempResult, hitTestLocation, HitTestFilter::Self, insideFragmentBackgroundRect) && isHitCandidate()) {
             if (request.resultIsElementList())
                 result.append(tempResult, request);
             else
@@ -4959,7 +4982,7 @@ RenderLayer::HitLayer RenderLayer::hitTestTransformedLayerInFragments(RenderLaye
             clipRect.intersect(parentClipRect);
         }
         
-        if (!hitTestLocation.intersects(clipRect))
+        if (!hitTestLocation.intersects(clipRect) || (fragment.dirtyBackgroundRect().affectedByRadius() && !isInsideAncestorRoundedClips(*this, rootLayer, hitTestLocation, DoNotIncludeSelfForBorderRadius)))
             continue;
 
         auto hitLayer = hitTestLayerByApplyingTransform(rootLayer, containerLayer, request, result, hitTestRect, hitTestLocation,
