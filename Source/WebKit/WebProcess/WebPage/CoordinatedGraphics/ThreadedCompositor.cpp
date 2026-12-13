@@ -134,6 +134,9 @@ ThreadedCompositor::ThreadedCompositor(WebPage& webPage, LayerTreeHost& layerTre
         }
 
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m_maxTextureSize);
+        // Bruma (#235): a test lowers the export area's limit; it can only lower it.
+        if (const char* limit = getenv("WEBKIT_EXPORT_MAX_TEXTURE_SIZE"); limit && atoi(limit) > 0)
+            m_maxTextureSize = m_maxTextureSize > 0 ? std::min(m_maxTextureSize, atoi(limit)) : atoi(limit);
 
         if (m_useSkia) {
             PlatformDisplay::sharedDisplay().setSkiaGLContextForCurrentThread(WTF::move(context));
