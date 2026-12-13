@@ -1163,20 +1163,21 @@ std::optional<Color> AcceleratedSurface::backgroundColor()
     return m_backgroundColor;
 }
 
-std::optional<SkColor> AcceleratedSurface::skiaClearColor(const OptionSet<WebCore::CompositionReason>& reasons)
+// What is redrawn is cleared first: the root layer need not paint every pixel opaque (a translucent root view
+// transition over nothing), and what the target held before must not show through. As Chromium fills the root
+// render pass with the background color where nothing opaque covers it.
+std::optional<SkColor> AcceleratedSurface::skiaClearColor(const OptionSet<WebCore::CompositionReason>&)
 {
     const auto backgroundColor = this->backgroundColor();
     if (backgroundColor && !backgroundColor->isOpaque())
         return SK_ColorTRANSPARENT;
 
-    if (reasons.contains(CompositionReason::AsyncScrolling))
-        return backgroundColor ? SkColor(*backgroundColor) : SK_ColorWHITE;
-
-    return std::nullopt;
+    return backgroundColor ? SkColor(*backgroundColor) : SK_ColorWHITE;
 }
 
 void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reasons)
 {
+    // See skiaClearColor().
     if (m_useSkia) {
         if (auto clearColor = skiaClearColor(reasons)) {
             if (auto* canvas = this->canvas())
@@ -1192,14 +1193,12 @@ void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reas
         return;
     }
 
-    if (reasons.contains(CompositionReason::AsyncScrolling)) {
-        if (backgroundColor) {
-            auto [r, g, b, a] = backgroundColor->toResolvedColorComponentsInColorSpace(WebCore::ColorSpace::SRGB);
-            glClearColor(r, g, b, a);
-        } else
-            glClearColor(1, 1, 1, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-    }
+    if (backgroundColor) {
+        auto [r, g, b, a] = backgroundColor->toResolvedColorComponentsInColorSpace(WebCore::ColorSpace::SRGB);
+        glClearColor(r, g, b, a);
+    } else
+        glClearColor(1, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
 }
 
 void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
