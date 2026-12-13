@@ -53,6 +53,10 @@ struct ComputeOverlapRegionData {
     Region nonOverlapRegion;
     TransformationMatrix canvasTransform;
     std::optional<unsigned> exportSegment; // Bruma (webkit-layers step 5): only what a segment of an export holds
+    // A color filter applied layer by layer (SkiaCompositingLayer::paintWithFilterAndMask()): its root counts as an
+    // opacity group's does, without its filter, and the layers a mask holds count, as the filter reaches each of them.
+    bool colorFilterRoot { false };
+    bool colorFilterGroup { false };
 
     void resolveOverlaps(const IntRect&);
 };

@@ -1579,6 +1579,30 @@ FloatSize SkiaCompositingLayer::filterSurfaceScale(const PaintContext& context) 
     return { 1, 1 };
 }
 
+// Whether a color filter applied to each layer of a group gives what it gives applied to the group: a matrix that
+// keeps alpha, reads no alpha and maps every color into range (so never clamps) is affine on premultiplied colors
+// and commutes with source-over (grayscale(), invert()). opacity() changes alpha; brightness(2), sepia() or
+// hue-rotate() can clamp.
+static bool appliesPerLayer(const SkColorFilter& filter)
+{
+    std::array<float, 20> m;
+    if (!filter.asAColorMatrix(m.data()))
+        return false;
+    if (m[3] || m[8] || m[13] || m[15] || m[16] || m[17] || m[18] != 1 || m[19])
+        return false;
+    for (size_t row = 0; row < 3; ++row) {
+        float low = m[row * 5 + 4];
+        float high = low;
+        for (size_t column = 0; column < 3; ++column) {
+            low += std::min(m[row * 5 + column], 0.f);
+            high += std::max(m[row * 5 + column], 0.f);
+        }
+        if (low < -0.0001f || high > 1.0001f)
+            return false;
+    }
+    return true;
+}
+
 void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext& context)
 {
     const auto filter = m_exportsFilter ? std::optional<Filter> { } : this->filter();
@@ -1592,8 +1616,61 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
     SkColorFilter* colorFilterPtr = nullptr;
     if (filter->filter->asAColorFilter(&colorFilterPtr)) {
         sk_sp<SkColorFilter> colorFilter(colorFilterPtr);
+        // An ancestor's color filter applies after this one.
+        if (context.colorFilter)
+            colorFilter = context.colorFilter->makeComposed(WTF::move(colorFilter));
         SetForScope scopedColorFilter(context.colorFilter, colorFilter);
-        paintSelfAndChildren(canvas, context);
+        bool exactPerLayer = appliesPerLayer(*colorFilter);
+#if ENABLE(DAMAGE_TRACKING)
+        // See paintWithOpacity(): the collecting walk composites nothing.
+        exactPerLayer = exactPerLayer || !context.shouldDraw();
+#endif
+        ComputeOverlapRegionData data {
+            .mode = ComputeOverlapRegionMode::Intersection,
+            .clipBounds = canvas.getDeviceClipBounds(),
+            .overlapRegion = { },
+            .nonOverlapRegion = { },
+            .canvasTransform = canvas.getLocalToDevice(),
+            .colorFilterRoot = true,
+            .colorFilterGroup = true
+        };
+        if (!exactPerLayer)
+            computeOverlapRegions(data, context.accumulatedReplicaTransform);
+        if (data.overlapRegion.isEmpty()) {
+            paintSelfAndChildren(canvas, context);
+            return;
+        }
+
+        // Where layers overlap, the filter applies to them as one group, through a surface, as paintWithOpacity()
+        // does for opacity: applied to each, it would fade or clamp each layer apart.
+        if (data.overlapRegion.totalArea() > data.nonOverlapRegion.totalArea()) {
+            data.overlapRegion.unite(data.nonOverlapRegion);
+            data.nonOverlapRegion = Region();
+        }
+        for (const auto& rect : data.nonOverlapRegion.rects()) {
+            ScopedFlush autoFlush(canvas, context.imageSetBatch, ScopedFlush::Mode::FlushBeforeAndAfter);
+            clipRectIgnoringCanvasMatrix(canvas, rect);
+            paintSelfAndChildren(canvas, context);
+        }
+        auto overlapRects = data.overlapRegion.rects();
+        if (data.nonOverlapRegion.isEmpty() && overlapRects.size() > cOverlapRegionConsolidationThreshold) {
+            overlapRects.clear();
+            overlapRects.append(data.overlapRegion.bounds());
+        }
+        SkPaint layerPaint;
+        layerPaint.setColorFilter(colorFilter);
+        layerPaint.setAlphaf(context.opacity);
+        if (context.blendMode)
+            layerPaint.setBlendMode(*context.blendMode);
+        for (const auto& rect : overlapRects) {
+            SkAutoCanvasRestore autoRestore(&canvas, true);
+            paintWithIntermediateSurface(canvas, context, rect, &layerPaint, [&](SkCanvas& canvas, PaintContext& context) {
+                SetForScope scopedColorFilter(context.colorFilter, nullptr);
+                SetForScope scopedOpacity(context.opacity, 1);
+                SetForScope scopedBlendMode(context.blendMode, std::nullopt);
+                paintSelfAndChildren(canvas, context);
+            });
+        }
         return;
     }
 
@@ -1756,14 +1833,15 @@ void SkiaCompositingLayer::computeOverlapRegions(ComputeOverlapRegionData& data,
         return;
     const bool ownSegment = !data.exportSegment || m_exportSegment == *data.exportSegment;
 
-    auto filter = this->filter();
+    auto filter = std::exchange(data.colorFilterRoot, false) ? std::nullopt : this->filter();
 
     // Where layers overlap inside an opacity group, a layer that clips its
     // children is not one rect: what it holds is painted layer by layer in
     // the group's non-overlapping parts, so the group sees through its clip
     // (its own content counts, and its children within the clip). A mask or
     // a filter paints its subtree through a surface of its own: one rect.
-    const bool seesThroughClip = m_masksToBounds && data.mode == ComputeOverlapRegionMode::Intersection && !m_mask && !filter;
+    // A color filter reaches the layers a mask holds one by one.
+    const bool seesThroughClip = m_masksToBounds && data.mode == ComputeOverlapRegionMode::Intersection && (!m_mask || data.colorFilterGroup) && !filter;
 
     FloatRect localBoundingRect;
     if ((m_masksToBounds && !seesThroughClip) || m_mask || filter || (ownContentVisible && (m_backingStore || m_backdrop.filter)))
