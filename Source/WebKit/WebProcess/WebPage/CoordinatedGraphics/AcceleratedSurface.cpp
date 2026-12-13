@@ -1111,16 +1111,23 @@ uint64_t AcceleratedSurface::window()
     return 0;
 }
 
+// Bruma (webkit-layers E1): whether the embedder composites the page's buffer
+// with its exported layers (WEBKIT_EXPORT_LAYERS).
+static bool exportsLayers()
+{
+    static const bool exportsLayers = [] {
+        const char* value = getenv("WEBKIT_EXPORT_LAYERS");
+        return value && *value && *value != '0';
+    }();
+    return exportsLayers;
+}
+
 bool AcceleratedSurface::isOpaque() const
 {
     // Bruma (webkit-layers E1): exported layers are painted below the page in
     // its own buffer, around them nothing, so the buffer needs alpha even for
     // an opaque page (ARGB and XRGB are the same size).
-    static const bool exportsLayers = [] {
-        const char* value = getenv("WEBKIT_EXPORT_LAYERS");
-        return value && *value && *value != '0';
-    }();
-    if (exportsLayers)
+    if (exportsLayers())
         return false;
     ASSERT(RunLoop::isMain());
     Locker locker { m_backgroundColorLock };
@@ -1168,8 +1175,10 @@ std::optional<Color> AcceleratedSurface::backgroundColor()
 // render pass with the background color where nothing opaque covers it.
 std::optional<SkColor> AcceleratedSurface::skiaClearColor(const OptionSet<WebCore::CompositionReason>&)
 {
+    // Bruma (#139): the buffer is a layer the embedder composites, not the
+    // screen; where nothing paints, what the embedder draws under it shows.
     const auto backgroundColor = this->backgroundColor();
-    if (backgroundColor && !backgroundColor->isOpaque())
+    if (exportsLayers() || (backgroundColor && !backgroundColor->isOpaque()))
         return SK_ColorTRANSPARENT;
 
     return backgroundColor ? SkColor(*backgroundColor) : SK_ColorWHITE;
