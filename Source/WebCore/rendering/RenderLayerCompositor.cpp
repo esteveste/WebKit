@@ -2260,6 +2260,11 @@ void RenderLayerCompositor::layerStyleChanged(Style::Difference diff, RenderLaye
 
             layer.setNeedsCompositingGeometryUpdate();
         }
+
+        // A blend mode that starts or stops changes whether its stacking context isolates composited blending, which
+        // only the requirements traversal computes, and its difference (RepaintLayer) does not reach the check above.
+        if (oldStyle && (oldStyle->blendMode() != BlendMode::Normal) != (newStyle.blendMode() != BlendMode::Normal))
+            layer.setNeedsPostLayoutCompositingUpdate();
     }
 
     if (diff >= Style::DifferenceResult::Repaint && oldStyle) {
