@@ -867,6 +867,14 @@ WPEView* wpeToplevelWaylandGetVisibleViewUnderPointer(WPEToplevelWayland* toplev
     return priv->hasPointer ? toplevel->priv->visibleView.get() : nullptr;
 }
 
+WPEView* wpeToplevelWaylandGetVisibleView(WPEToplevelWayland* toplevel)
+{
+    auto* priv = toplevel->priv;
+    if (!priv->visibleView)
+        priv->visibleView.reset(wpeToplevelWaylandFindVisibleView(toplevel));
+    return priv->visibleView.get();
+}
+
 void wpeToplevelWaylandSetIsFocused(WPEToplevelWayland* toplevel, bool isFocused)
 {
     auto* priv = toplevel->priv;
