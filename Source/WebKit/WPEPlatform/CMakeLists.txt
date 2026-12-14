@@ -21,6 +21,8 @@ set(WPEPlatform_SOURCES
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPECursorTheme.cpp
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEDRMDevice.cpp
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEDisplay.cpp
+    ${WEBKIT_DIR}/WPEPlatform/wpe/WPEDrag.cpp
+    ${WEBKIT_DIR}/WPEPlatform/wpe/WPEDrop.cpp
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEEGLError.cpp
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEEvent.cpp
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEExtensions.cpp
@@ -58,6 +60,8 @@ set(WPEPlatform_INSTALLED_HEADERS
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEDRMDevice.h
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEDefines.h
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEDisplay.h
+    ${WEBKIT_DIR}/WPEPlatform/wpe/WPEDrag.h
+    ${WEBKIT_DIR}/WPEPlatform/wpe/WPEDrop.h
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEEGLError.h
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEEvent.h
     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEGamepad.h

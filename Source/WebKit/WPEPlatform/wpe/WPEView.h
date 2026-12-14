@@ -32,6 +32,7 @@
 
 #include <glib-object.h>
 #include <wpe/WPEDefines.h>
+#include <wpe/WPEDrag.h>
 #include <wpe/WPEGestureController.h>
 #include <wpe/WPEToplevel.h>
 
@@ -76,8 +77,12 @@ struct _WPEViewClass
                                                   guint               n_rects);
     gboolean           (* can_be_mapped)         (WPEView            *view);
     WPEViewAccessible *(* get_accessible)        (WPEView            *view);
+    WPEDrag           *(* begin_drag)            (WPEView             *view,
+                                                  WPEClipboardContent *content,
+                                                  WPEDragAction        actions,
+                                                  GError             **error);
 
-    gpointer padding[32];
+    gpointer padding[31];
 };
 
 #define WPE_VIEW_ERROR (wpe_view_error_quark())
@@ -155,6 +160,10 @@ WPE_API void                  wpe_view_set_gesture_controller       (WPEView    
                                                                      WPEGestureController *controller);
 WPE_API WPEGestureController *wpe_view_get_gesture_controller       (WPEView            *view);
 WPE_API WPEViewAccessible    *wpe_view_get_accessible               (WPEView            *view);
+WPE_API WPEDrag              *wpe_view_begin_drag                   (WPEView            *view,
+                                                                     WPEClipboardContent *content,
+                                                                     WPEDragAction       actions,
+                                                                     GError            **error);
 
 G_END_DECLS
 
