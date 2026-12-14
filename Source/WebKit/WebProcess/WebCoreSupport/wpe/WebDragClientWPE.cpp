@@ -34,11 +34,16 @@
 #include "WebPageProxyMessages.h"
 #include <WebCore/DataTransfer.h>
 #include <WebCore/DragData.h>
+#include <WebCore/GraphicsContext.h>
 #include <WebCore/Pasteboard.h>
 #include <WebCore/SelectionData.h>
 #include <WebCore/ShareableBitmap.h>
 
 #include <optional>
+
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkCanvas.h>
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 namespace WebKit {
 using namespace WebCore;
@@ -47,11 +52,18 @@ void WebDragClient::didConcludeEditDrag()
 {
 }
 
-void WebDragClient::startDrag(DragItem, DataTransfer& dataTransfer, Frame&, const std::optional<WebCore::NodeIdentifier>&)
+void WebDragClient::startDrag(DragItem dragItem, DataTransfer& dataTransfer, Frame&, const std::optional<WebCore::NodeIdentifier>&)
 {
-    m_page->willStartDrag();
-
     std::optional<ShareableBitmap::Handle> handle;
+    if (auto* image = dragItem.image.get().get()) {
+        if (RefPtr bitmap = ShareableBitmap::create({ IntSize(image->width(), image->height()) })) {
+            auto graphicsContext = bitmap->createGraphicsContext();
+            graphicsContext->platformContext()->drawImage(image, 0, 0);
+            handle = bitmap->createHandle();
+        }
+    }
+
+    m_page->willStartDrag();
     m_page->send(Messages::WebPageProxy::StartDrag(dataTransfer.pasteboard().selectionData(), dataTransfer.sourceOperationMask(), WTF::move(handle), dataTransfer.dragLocation()));
 }
 

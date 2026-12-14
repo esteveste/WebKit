@@ -74,6 +74,7 @@ public:
 #endif
 #if ENABLE(DRAG_SUPPORT)
     void startDrag(WebCore::SelectionData&&, OptionSet<WebCore::DragOperation>, RefPtr<WebCore::ShareableBitmap>&& dragImage, WebCore::IntPoint&& dragImageHotspot) override;
+    void didPerformDragControllerAction() override;
 #endif
 
 #if USE(ATK)

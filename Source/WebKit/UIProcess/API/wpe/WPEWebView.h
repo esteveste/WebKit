@@ -90,6 +90,8 @@ public:
     WebKit::WebPageProxy& page() { return *m_pageProxy; }
 
 #if ENABLE(DRAG_SUPPORT)
+    virtual void startDrag(WebCore::SelectionData&& selectionData, OptionSet<WebCore::DragOperation> operations, RefPtr<WebCore::ShareableBitmap>&&, WebCore::IntPoint&&) { setDragData(WTF::move(selectionData), operations); }
+    virtual void didPerformDragControllerAction() { }
     void setDragData(WebCore::SelectionData&&, OptionSet<WebCore::DragOperation>);
     bool updateDrag(const WebKit::NativeWebMouseEvent&);
 #endif

@@ -394,6 +394,32 @@ Vector<WebKit::WebPlatformTouchPoint> ViewPlatform::touchPointsForEvent(WPEEvent
 }
 #endif // ENABLE(TOUCH_EVENTS)
 
+#if ENABLE(DRAG_SUPPORT)
+void ViewPlatform::startDrag(WebCore::SelectionData&& selectionData, OptionSet<WebCore::DragOperation> operations, RefPtr<WebCore::ShareableBitmap>&& image, WebCore::IntPoint&& imageHotspot)
+{
+    if (!m_dragSource)
+        m_dragSource = makeUnique<WebKit::DragSourceWPE>(*this);
+    switch (m_dragSource->begin(selectionData, operations, WTF::move(image), imageHotspot, m_lastPointerPosition)) {
+    case WebKit::DragSourceWPE::Result::Started:
+        return;
+    case WebKit::DragSourceWPE::Result::NotSupported:
+        // A platform with no drag and drop: the drag stays inside the view.
+        View::startDrag(WTF::move(selectionData), operations, nullptr, { });
+        return;
+    case WebKit::DragSourceWPE::Result::Failed:
+        // Refused (no button held on the view): the web process's drag ends, dragend says none.
+        page().dragEnded(m_lastPointerPosition, m_lastPointerPosition, { });
+        return;
+    }
+}
+
+void ViewPlatform::didPerformDragControllerAction()
+{
+    if (m_dropTarget)
+        m_dropTarget->didPerformAction();
+}
+#endif
+
 gboolean ViewPlatform::handleEvent(WPEEvent* event)
 {
 #if ENABLE(TOUCH_EVENTS) && ENABLE(DEVELOPER_MODE)
@@ -416,6 +442,7 @@ gboolean ViewPlatform::handleEvent(WPEEvent* event)
     case WPE_EVENT_POINTER_LEAVE: {
         WebKit::NativeWebMouseEvent mouseEvent(event);
 #if ENABLE(DRAG_SUPPORT)
+        m_lastPointerPosition = WebCore::roundedIntPoint(mouseEvent.position());
         if (updateDrag(mouseEvent))
             return TRUE;
 #endif
@@ -471,7 +498,19 @@ gboolean ViewPlatform::handleEvent(WPEEvent* event)
     case WPE_EVENT_DROP_MOTION:
     case WPE_EVENT_DROP_LEAVE:
     case WPE_EVENT_DROP_DROP:
+#if ENABLE(DRAG_SUPPORT)
+        if (!m_dropTarget)
+            m_dropTarget = makeUnique<WebKit::DropTargetWPE>(*this);
+        if (m_dragSource) {
+            double x, y;
+            wpe_event_get_position(event, &x, &y);
+            m_dragSource->setPosition(WebCore::IntPoint(clampTo<int>(x), clampTo<int>(y)));
+        }
+        m_dropTarget->handleEvent(event);
+        return TRUE;
+#else
         return FALSE;
+#endif
     };
     return FALSE;
 }
