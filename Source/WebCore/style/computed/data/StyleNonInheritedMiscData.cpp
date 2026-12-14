@@ -65,6 +65,7 @@ NonInheritedMiscData::NonInheritedMiscData()
     , usedAppearance(static_cast<unsigned>(ComputedStyle::initialAppearance()))
     , textOverflow(static_cast<unsigned>(ComputedStyle::initialTextOverflow()))
     , userDrag(static_cast<unsigned>(ComputedStyle::initialUserDrag()))
+    , userSelect(static_cast<unsigned>(ComputedStyle::initialUserSelect()))
     , objectFit(static_cast<unsigned>(ComputedStyle::initialObjectFit()))
     , resize(static_cast<unsigned>(ComputedStyle::initialResize()))
 {
@@ -101,11 +102,14 @@ NonInheritedMiscData::NonInheritedMiscData(const NonInheritedMiscData& o)
 #endif
     , hasExplicitlySetDirection(o.hasExplicitlySetDirection)
     , hasExplicitlySetWritingMode(o.hasExplicitlySetWritingMode)
+    , hasExplicitlySetUserSelect(o.hasExplicitlySetUserSelect)
+    , hasExplicitlySetWebkitUserSelect(o.hasExplicitlySetWebkitUserSelect)
     , tableLayout(o.tableLayout)
     , appearance(o.appearance)
     , usedAppearance(o.usedAppearance)
     , textOverflow(o.textOverflow)
     , userDrag(o.userDrag)
+    , userSelect(o.userSelect)
     , objectFit(o.objectFit)
     , resize(o.resize)
 {
@@ -149,11 +153,14 @@ bool NonInheritedMiscData::operator==(const NonInheritedMiscData& o) const
 #endif
         && hasExplicitlySetDirection == o.hasExplicitlySetDirection
         && hasExplicitlySetWritingMode == o.hasExplicitlySetWritingMode
+        && hasExplicitlySetUserSelect == o.hasExplicitlySetUserSelect
+        && hasExplicitlySetWebkitUserSelect == o.hasExplicitlySetWebkitUserSelect
         && tableLayout == o.tableLayout
         && appearance == o.appearance
         && usedAppearance == o.usedAppearance
         && textOverflow == o.textOverflow
         && userDrag == o.userDrag
+        && userSelect == o.userSelect
         && objectFit == o.objectFit
         && resize == o.resize;
 }
@@ -205,6 +212,8 @@ void NonInheritedMiscData::dumpDifferences(TextStream& ts, const NonInheritedMis
 
     LOG_IF_DIFFERENT_WITH_CAST(bool, hasExplicitlySetDirection);
     LOG_IF_DIFFERENT_WITH_CAST(bool, hasExplicitlySetWritingMode);
+    LOG_IF_DIFFERENT_WITH_CAST(bool, hasExplicitlySetUserSelect);
+    LOG_IF_DIFFERENT_WITH_CAST(bool, hasExplicitlySetWebkitUserSelect);
 
     LOG_IF_DIFFERENT_WITH_CAST(TableLayoutType, tableLayout);
     LOG_IF_DIFFERENT_WITH_CAST(StyleAppearance, appearance);
@@ -215,6 +224,7 @@ void NonInheritedMiscData::dumpDifferences(TextStream& ts, const NonInheritedMis
     LOG_IF_DIFFERENT_WITH_CAST(UserDrag, objectFit);
     LOG_IF_DIFFERENT_WITH_CAST(ObjectFit, textOverflow);
     LOG_IF_DIFFERENT_WITH_CAST(Resize, resize);
+    LOG_IF_DIFFERENT_WITH_CAST(UserSelect, userSelect);
 }
 #endif // !LOG_DISABLED
 

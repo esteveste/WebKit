@@ -560,6 +560,10 @@ public:
     inline ContentVisibility usedContentVisibility() const;
     inline void setUsedContentVisibility(ContentVisibility);
 
+    // The used value of user-select (CSS UI 4), set by the style adjuster.
+    inline void setUsedUserSelect(UserSelect);
+    inline UserSelect usedUserSelectIgnoringEffectivelyInert() const;
+
     // 'touch-action' behavior depends on values in ancestors. We use an additional inherited property to implement that.
     inline TouchAction usedTouchAction() const;
     inline void setUsedTouchAction(TouchAction);

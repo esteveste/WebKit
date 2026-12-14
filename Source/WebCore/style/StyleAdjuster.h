@@ -78,6 +78,7 @@ public:
 private:
     void NODELETE adjustDisplayContentsStyle(Style::ComputedStyle&) const;
     void adjustForSiteSpecificQuirks(Style::ComputedStyle&) const;
+    void adjustUsedUserSelect(Style::ComputedStyle&) const;
 
     void adjustThemeStyle(Style::ComputedStyle&, const Style::ComputedStyle& parentStyle) const;
 

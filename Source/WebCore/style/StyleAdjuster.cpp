@@ -811,6 +811,55 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
     }
 
     adjustForSiteSpecificQuirks(style);
+
+    adjustUsedUserSelect(style);
+}
+
+void Adjuster::adjustUsedUserSelect(Style::ComputedStyle& style) const
+{
+    if (!m_document->settings().cssUserSelectEnabled()) {
+        // Legacy behavior: only -webkit-user-select is consulted and it doesn't behave
+        // according to spec; 'user-select' is ignored.
+        auto value = style.webkitUserSelect();
+
+        // On editable, non-draggable content, 'none' is overridden so that the content can
+        // still be selected and carets can be placed in it.
+        if (style.userModify() != UserModify::ReadOnly && style.userDrag() != UserDrag::Element && value == UserSelect::None)
+            value = UserSelect::Text;
+
+        // 'auto' means nothing stronger was inherited, so it is handled as 'text'.
+        if (value == UserSelect::Auto)
+            value = UserSelect::Text;
+
+        style.setUsedUserSelect(value);
+        return;
+    }
+
+    auto value = [&] {
+        // The prefixed property only applies if the author did not use the unprefixed
+        // one. Neither flag is inherited, so this is decided per element:
+        if (style.hasExplicitlySetWebkitUserSelect() && !style.hasExplicitlySetUserSelect()) {
+            auto prefixedValue = style.webkitUserSelect();
+
+            // We fold explicitly set prefixed 'auto' into 'text' instead of using
+            // the parent's used value. This is against the spec but preserves
+            // legacy -webkit-user-select usage:
+            return prefixedValue == UserSelect::Auto ? UserSelect::Text : prefixedValue;
+        }
+
+        auto unprefixedValue = style.userSelect();
+        if (unprefixedValue == UserSelect::Auto)
+            return m_parentStyle.usedUserSelectIgnoringEffectivelyInert();
+
+        return unprefixedValue;
+    }();
+
+    // FIXME: this should be overridden to UserSelect::Contain, which is unimplemented but is how
+    // editable content with 'text' already behaves.
+    if (style.userModify() != UserModify::ReadOnly)
+        value = UserSelect::Text;
+
+    style.setUsedUserSelect(value);
 }
 
 static bool NODELETE hasEffectiveDisplayNoneForDisplayContents(const Element& element)

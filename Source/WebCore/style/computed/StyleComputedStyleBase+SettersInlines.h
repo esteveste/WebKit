@@ -198,6 +198,11 @@ inline void ComputedStyleBase::setUsedContentVisibility(ContentVisibility usedCo
     SET(m_inheritedRareData, usedContentVisibility, static_cast<unsigned>(usedContentVisibility));
 }
 
+inline void ComputedStyleBase::setUsedUserSelect(UserSelect userSelect)
+{
+    SET(m_inheritedRareData, usedUserSelect, static_cast<unsigned>(userSelect));
+}
+
 inline void ComputedStyleBase::setUsedTouchAction(TouchAction touchAction)
 {
     SET(m_inheritedRareData, usedTouchAction, touchAction);
