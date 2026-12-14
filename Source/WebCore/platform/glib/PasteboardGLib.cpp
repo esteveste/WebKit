@@ -345,6 +345,14 @@ void Pasteboard::read(PasteboardFileReader& reader, std::optional<size_t>)
     if (m_selectionData) {
         for (const auto& filePath : m_selectionData->filenames())
             reader.readFilename(filePath);
+        if (!m_selectionData->filenames().isEmpty())
+            return;
+        for (const auto& imageType : imageTypes) {
+            if (RefPtr buffer = m_selectionData->buffer(imageType); buffer && reader.shouldReadBuffer(imageType)) {
+                reader.readBuffer(imageTypeToFakeFilename(imageType), imageType, buffer.releaseNonNull());
+                return;
+            }
+        }
         return;
     }
 
@@ -487,6 +495,10 @@ Pasteboard::FileContentState Pasteboard::fileContentState()
             return FileContentState::MayContainFilePaths;
         if (m_selectionData->hasImage())
             return FileContentState::InMemoryImage;
+        for (const auto& imageType : imageTypes) {
+            if (m_selectionData->buffer(imageType))
+                return FileContentState::InMemoryImage;
+        }
         return FileContentState::NoFileOrImageData;
     }
 

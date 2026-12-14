@@ -29,5 +29,6 @@ class WebCore::SelectionData {
     RefPtr<WebCore::Image> image()
     RefPtr<WebCore::SharedBuffer> customData()
     bool canSmartReplace()
+    HashMap<String, Ref<WebCore::SharedBuffer>> buffers()
 }
 

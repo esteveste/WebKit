@@ -178,6 +178,22 @@ void DropTargetWPE::accept(WPEDrop* drop)
         });
     }
 
+    // An image from another app: its bytes, which the page reads as a File.
+    static constexpr std::array imageFormats = { "image/png"_s, "image/jpeg"_s, "image/gif"_s, "image/bmp"_s };
+    for (const ASCIILiteral& format : imageFormats) {
+        if (!dropOffers(drop, format))
+            continue;
+        m_dataRequestCount++;
+        loadData(format.characters(), [this, format, cancellable = m_cancellable](GRefPtr<GBytes>&& data) {
+            if (g_cancellable_is_cancelled(cancellable.get()))
+                return;
+            if (data && g_bytes_get_size(data.get()))
+                m_selectionData->addBuffer(String(format), SharedBuffer::create(data.get()));
+            didLoadData();
+        });
+        break;
+    }
+
     if (!m_dataRequestCount)
         m_cancellable = nullptr;
 }
