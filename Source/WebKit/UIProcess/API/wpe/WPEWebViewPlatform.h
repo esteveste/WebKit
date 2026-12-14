@@ -27,6 +27,8 @@
 
 #if ENABLE(WPE_PLATFORM)
 
+#include "DragSourceWPE.h"
+#include "DropTargetWPE.h"
 #include "RendererBufferDescription.h"
 #include "WPEWebView.h"
 #include <wpe/GRefPtrWPE.h>
@@ -94,6 +96,15 @@ private:
     void dispatchPendingNextPresentationUpdateCallbacks();
 
     gboolean handleEvent(WPEEvent*);
+
+#if ENABLE(DRAG_SUPPORT)
+    void startDrag(WebCore::SelectionData&&, OptionSet<WebCore::DragOperation>, RefPtr<WebCore::ShareableBitmap>&&, WebCore::IntPoint&&) override;
+    void didPerformDragControllerAction() override;
+
+    std::unique_ptr<WebKit::DragSourceWPE> m_dragSource;
+    std::unique_ptr<WebKit::DropTargetWPE> m_dropTarget;
+    WebCore::IntPoint m_lastPointerPosition;
+#endif
 
     GRefPtr<WPEView> m_wpeView;
     RefPtr<WebKit::AcceleratedBackingStore> m_backingStore;

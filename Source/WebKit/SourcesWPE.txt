@@ -209,6 +209,8 @@ UIProcess/API/libwpe/TouchGestureController.cpp @no-unify
 
 UIProcess/API/soup/HTTPCookieStoreSoup.cpp
 
+UIProcess/API/wpe/DragSourceWPE.cpp @no-unify
+UIProcess/API/wpe/DropTargetWPE.cpp @no-unify
 UIProcess/API/wpe/InputMethodFilterWPE.cpp @no-unify
 UIProcess/API/wpe/PageClientImpl.cpp @no-unify
 UIProcess/API/wpe/WebKitColor.cpp @no-unify

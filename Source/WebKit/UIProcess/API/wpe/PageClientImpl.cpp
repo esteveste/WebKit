@@ -75,9 +75,14 @@ PageClientImpl::PageClientImpl(WKWPE::View& view)
 PageClientImpl::~PageClientImpl() = default;
 
 #if ENABLE(DRAG_SUPPORT)
-void PageClientImpl::startDrag(WebCore::SelectionData&& selection, OptionSet<WebCore::DragOperation> dragOperationMask, RefPtr<WebCore::ShareableBitmap>&&, WebCore::IntPoint&&)
+void PageClientImpl::startDrag(WebCore::SelectionData&& selection, OptionSet<WebCore::DragOperation> dragOperationMask, RefPtr<WebCore::ShareableBitmap>&& dragImage, WebCore::IntPoint&& dragImageHotspot)
 {
-    m_view.setDragData(WTF::move(selection), dragOperationMask);
+    m_view.startDrag(WTF::move(selection), dragOperationMask, WTF::move(dragImage), WTF::move(dragImageHotspot));
+}
+
+void PageClientImpl::didPerformDragControllerAction()
+{
+    m_view.didPerformDragControllerAction();
 }
 #endif
 
