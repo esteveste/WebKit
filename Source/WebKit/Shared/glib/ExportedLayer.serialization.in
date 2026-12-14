@@ -120,7 +120,6 @@ header: "ExportedLayer.h"
 [CustomHeader] struct WebKit::ExportedLayerGroup {
     uint32_t parent;
     WebCore::TransformationMatrix transform;
-    Vector<WebKit::ExportedLayerFilter> filters;
     std::optional<WebCore::FloatRect> clip;
     WebKit::ExportedLayerClip outerClip;
     WebKit::ExportedLayerClip innerClip;

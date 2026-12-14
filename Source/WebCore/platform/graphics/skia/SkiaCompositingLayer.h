@@ -324,10 +324,7 @@ public:
         unsigned parent { 0 }; // 1 for the first; 0: none
         TransformationMatrix transform; // its pixels to the page's device pixels
         float opacity { 1 }; // its own and its ancestors', up to its parent's
-        // Bruma (sdk-mirror.md 8.4, rule 1): its filter, in its pixels, which
-        // the embedder runs on its picture before its opacity.
-        Vector<SkiaCompositingLayerFilters::Step> filters;
-        // Its element's own clip-path, in its pixels: after its filter (D5).
+        // Its element's own clip-path, in its pixels (D5).
         Exported::Clip innerClip;
         // How its picture goes with what is behind it in the group it is in
         // (on the screen, in none): its element's mix-blend-mode, applied
@@ -424,11 +421,7 @@ private:
     float exportedOpacity() const { return m_isExportGroup ? 1 : opacity(); }
     // The blend mode it is painted with: none its group carries.
     std::optional<SkBlendMode> paintedBlendMode() const { return m_exportsBlend ? std::nullopt : m_blendMode; }
-    // Its filter as steps the embedder runs (the running animation's while
-    // one runs), or none: none, or one with a step it cannot run.
-    std::optional<Vector<SkiaCompositingLayerFilters::Step>> exportedFilterSteps() const;
-    // Its group effects the table does not carry: all but a filter its
-    // export group carries.
+    // Its group effects the table does not carry.
     bool appliesUnexportedGroupEffect() const;
     bool appliesUnsaidGroupEffect() const;
     // Step 4: whether, as a paint root, it paints its own content alone.
@@ -711,15 +704,11 @@ private:
     // Bruma (sdk-mirror.md 8.4): an opacity group of the last table, whose
     // opacity is the embedder's: everything in it is in the table.
     bool m_isExportGroup { false };
-    // Bruma (sdk-mirror.md 8.4, rule 1): its group carries its filter, so
-    // what is in it is painted without it.
-    bool m_exportsFilter { false };
     // Bruma (sdk-mirror.md 10.5, D12): its group carries its blend mode.
     bool m_exportsBlend { false };
     // Bruma (sdk-mirror.md 8.4, D5): its group carries its clip-path, after
     // its filter.
     bool m_exportsClipPath { false };
-    std::optional<Vector<SkiaCompositingLayerFilters::Step>> m_filterSteps;
     uint64_t m_autoExportID { 0 }; // Bruma (webkit-layers step 4): its id as an overlay, kept once given
     bool m_autoExported { false }; // exported as an overlay by this paint's table
     bool m_paintedApart { false }; // Bruma (webkit-layers step 4): a paint root of this paint's table

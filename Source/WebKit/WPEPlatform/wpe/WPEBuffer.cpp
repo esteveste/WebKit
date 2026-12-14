@@ -523,7 +523,6 @@ void wpe_buffer_set_layers(WPEBuffer* buffer, const WPEBufferLayer* layers, guin
     if (groupsCount)
         table.groups = Vector<WPEBufferLayerGroup>(unsafeMakeSpan(groups, groupsCount));
     for (auto& group : table.groups) {
-        table.copy(group.filters, group.n_filters, table.filters);
         table.copyClip(group.outer_clip);
         table.copyClip(group.inner_clip);
         table.copyBackdrop(group.backdrop);

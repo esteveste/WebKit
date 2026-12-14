@@ -45,7 +45,7 @@ G_BEGIN_DECLS
  * (wpe_buffer_get_layers_version()) before it reads any layers: with another
  * one, it would misread them.
  */
-#define WPE_BUFFER_LAYERS_VERSION 9
+#define WPE_BUFFER_LAYERS_VERSION 10
 
 /**
  * WPEBufferLayerUnrepresented:
@@ -469,11 +469,9 @@ typedef enum {
  *   the one it is in
  * @transform: from the group's pixels to the buffer's, as a
  *   #WPEBufferLayer's
- * @filters: (array length=n_filters): its filter chain, in its pixels
- * @n_filters: the number of @filters
  * @has_clip: whether @clip clips it
  * @clip: a clip, x, y, width, height in the buffer's pixels. It, @outer_clip
- *   and @inner_clip clip the group's picture after its @filters, up to the
+ *   and @inner_clip clip the group's picture, up to the
  *   group it is in. They stay or move as a #WPEBufferLayer's do
  * @outer_clip: the rest of the clips that stay, in the group's pixels
  * @inner_clip: the clips that move with it, in the group's pixels (its own
@@ -494,30 +492,27 @@ typedef enum {
  *   saved picture is all of that, transparent where nothing is drawn
  *
  * Layers (and groups) that the page shows as one picture, in the plane
- * @transform gives: the embedder draws them together, then applies
- * @filters, the clips and @opacity to that, in this order, and blends it. A
- * group's layers come one after the other. An element outside every export
- * makes one with an opacity on two or more layers that draw something, or
- * with a filter whose steps the table can say (blurs and colour matrices).
- * Its element's own clip-path is its @inner_clip, not its layers' (it clips
- * after the filter). An element with mix-blend-mode: plus-lighter makes one
+ * @transform gives: the embedder draws them together, then applies the
+ * clips and @opacity to that, in this order, and blends it. A group's layers
+ * come one after the other. An element outside every export makes one with
+ * an opacity on two or more layers that draw something (a filter over
+ * windows is no group: the page paints it whole, its windows composited).
+ * Its element's own clip-path is its @inner_clip, not its layers'. An element with mix-blend-mode: plus-lighter makes one
  * (@blend) where what it blends with is a group or the screen, and it holds
  * a layer or is in a group; the element it blends in makes one too (it
  * isolates it), unless it is the page's root. No group has another clip, a
  * backdrop or a capture yet.
  *
  * The picture saved is the one before any of that, without @backdrop. What
- * the element has of its own that a capture holds (its opacity, filter,
- * clip-path and overflow clip) is therefore on the layers or on a group in
- * it, and the captured group has what its ancestors apply to it, with the
+ * the element has of its own that a capture holds (its opacity, clip-path
+ * and overflow clip; a filter makes it a layer the page paints whole) is
+ * therefore on the layers or on a group in it, and the captured group has what its ancestors apply to it, with the
  * element's mix-blend-mode (@blend) and backdrop-filter (@backdrop), which a
  * capture does not hold.
  */
 typedef struct {
     guint parent;
     double transform[16];
-    const WPEBufferLayerFilter *filters;
-    guint n_filters;
     gboolean has_clip;
     float clip[4];
     WPEBufferLayerClip outer_clip;

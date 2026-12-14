@@ -281,11 +281,8 @@ void SkiaCompositingLayer::setFilters(const FilterOperations& filterOperations)
         if (!m_filter)
             return;
         m_filter = std::nullopt;
-        m_filterSteps = std::nullopt;
-    } else {
+    } else
         m_filter = { SkiaCompositingLayerFilters::create(filterOperations), filterOperations.outsets() };
-        m_filterSteps = SkiaCompositingLayerFilters::steps(filterOperations);
-    }
 
     groupPropertyChanged();
 }
@@ -1605,7 +1602,7 @@ static bool appliesPerLayer(const SkColorFilter& filter)
 
 void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext& context)
 {
-    const auto filter = m_exportsFilter ? std::optional<Filter> { } : this->filter();
+    const auto filter = this->filter();
     if (!filter || !filter->filter) {
         paintSelfAndChildren(canvas, context);
         return;

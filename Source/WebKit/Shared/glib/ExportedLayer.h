@@ -144,7 +144,6 @@ enum class ExportedLayerBlend : uint8_t { Normal, PlusLighter };
 struct ExportedLayerGroup {
     uint32_t parent { 0 }; // 1 for the first; 0: none
     WebCore::TransformationMatrix transform;
-    Vector<ExportedLayerFilter> filters;
     std::optional<WebCore::FloatRect> clip;
     ExportedLayerClip outerClip;
     ExportedLayerClip innerClip;

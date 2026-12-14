@@ -426,7 +426,6 @@ static void setLayers(WPEBuffer* buffer, ExportedLayerTable&& table)
         WPEBufferLayerGroup entry { };
         entry.parent = group.parent;
         setMatrix(group.transform, entry.transform);
-        setFilters(group.filters, entry.filters, entry.n_filters);
         setPageClip(group.clip, entry.has_clip, entry.clip);
         setClip(group.outerClip, entry.outer_clip);
         setClip(group.innerClip, entry.inner_clip);
