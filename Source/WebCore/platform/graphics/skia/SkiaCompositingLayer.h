@@ -409,6 +409,7 @@ private:
     bool hasExportInSubtree() const;
     bool hasExportBoundaryInSubtree(bool contained) const;
     bool takesInputInSubtree() const;
+    bool takesInputAsPlane() const;
     bool holdsHoleInSubtree() const;
     bool exportsOwnContentAlone(const ExportAncestry&, const ExportWalk&) const;
     bool isExportGroup(const ExportAncestry&, bool isRoot) const;
@@ -636,7 +637,11 @@ private:
     enum class PlaneSpace : bool { Painted, Page };
     Polygon4D geometryFor3DRenderingContext(PlaneSpace) const;
     FloatRect transformedFlattenedBounds(PlaneSpace) const;
-    void collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>&, PlaneSpace);
+    // Bruma (#159): the export walk's sorts also take a plane that paints
+    // nothing but takes the pointer, at its depth.
+    enum class PlaneInput : bool { Excluded, Included };
+    bool paintsIn3DRenderingContext() const;
+    void collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>&, PlaneSpace, PlaneInput = PlaneInput::Excluded);
     void recursiveCleanUpAfterPaint();
 
     void clipRect(SkCanvas&, const FloatRoundedRect&, const TransformationMatrix& = { });

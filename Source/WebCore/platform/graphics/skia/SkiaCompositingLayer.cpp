@@ -2051,12 +2051,17 @@ Polygon4D SkiaCompositingLayer::geometryFor3DRenderingContext(PlaneSpace space) 
     return Polygon4D(bounds, transform);
 }
 
-void SkiaCompositingLayer::collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>& layers, PlaneSpace space)
+bool SkiaCompositingLayer::paintsIn3DRenderingContext() const
+{
+    bool hasVisualContentOrFilters = hasVisualContent() || filter() || m_backdrop.filter;
+    return isVisible() && (hasVisualContentOrFilters || (isLeafOf3DRenderingContext() && !m_children.isEmpty()));
+}
+
+void SkiaCompositingLayer::collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>& layers, PlaneSpace space, PlaneInput input)
 {
     if (m_preserves3D || isLeafOf3DRenderingContext()) {
         // Add layers to 3d rendering context only if they get actually painted.
-        bool hasVisualContentOrFilters = hasVisualContent() || filter() || m_backdrop.filter;
-        if (isVisible() && (hasVisualContentOrFilters || (isLeafOf3DRenderingContext() && !m_children.isEmpty()))) {
+        if (paintsIn3DRenderingContext() || (input == PlaneInput::Included && takesInputAsPlane())) {
             if (auto geometry = geometryFor3DRenderingContext(space); geometry.numberOfVertices() >= 3)
                 layers.append(SkiaCompositingLayer3DRenderingContext::Layer(Ref { *this }, WTF::move(geometry)));
         }
@@ -2067,7 +2072,7 @@ void SkiaCompositingLayer::collect3DRenderingContextLayers(Vector<SkiaCompositin
     }
 
     for (const auto& child : m_children)
-        child->collect3DRenderingContextLayers(layers, space);
+        child->collect3DRenderingContextLayers(layers, space, input);
 }
 
 void SkiaCompositingLayer::paintWith3DRenderingContext(SkCanvas& canvas, PaintContext& context)

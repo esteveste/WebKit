@@ -308,14 +308,15 @@ void SkiaCompositingLayer::assignExportSegments(ExportSegments& segments, std::o
 // painted whole (it holds no hole the embedder draws, so no segment starts in
 // it) that holds a hole the page composites: in the order its planes are
 // painted in (the depth sort, as collectExported3DRenderingContext() lists
-// split ones, on the page), not the tree's. Planes that paint nothing come
-// first, as there.
+// split ones, on the page), not the tree's. A plane that paints nothing but
+// takes the pointer is in that sort too (#159); the others come first, as
+// there.
 // A plane painted in pieces on both sides of a hole has no one run: said.
 void SkiaCompositingLayer::assignExportInputRunsIn3D(ExportSegments& segments, unsigned firstRun)
 {
     const unsigned lastRun = segments.runs;
     Vector<SkiaCompositingLayer3DRenderingContext::Layer> layers;
-    collect3DRenderingContextLayers(layers, PlaneSpace::Page);
+    collect3DRenderingContextLayers(layers, PlaneSpace::Page, PlaneInput::Included);
     Vector<SkiaCompositingLayer*> painted;
     SkiaCompositingLayer3DRenderingContext::paint(WTF::move(layers), [&](SkiaCompositingLayer& layer, std::optional<SkPath>) {
         painted.append(&layer);
@@ -757,6 +758,18 @@ bool SkiaCompositingLayer::takesInputInSubtree() const
     return std::ranges::any_of(m_children, [](const auto& child) {
         return child->takesInputInSubtree();
     });
+}
+
+// #159 (U6): whether it takes the pointer as a plane of a 3D rendering
+// context: one that preserves 3D by its own event region, a leaf by its
+// subtree's. At any opacity, as on the web.
+bool SkiaCompositingLayer::takesInputAsPlane() const
+{
+    if (hidesSubtree())
+        return false;
+    if (m_preserves3D)
+        return m_visible && !m_exportInput.isEmpty() && !m_rect.isEmpty();
+    return takesInputInSubtree();
 }
 
 // #168 (F2): whether a hole the embedder routes the pointer to is in it, it
@@ -1379,7 +1392,9 @@ void SkiaCompositingLayer::collectExported3DRenderingContext(Vector<Exported>& e
     addPlanes(addPlanes, *this, ExportAncestry(ancestry));
 
     Vector<SkiaCompositingLayer3DRenderingContext::Layer> layers;
-    collect3DRenderingContextLayers(layers, PlaneSpace::Page);
+    // #159 (U6): with the planes that paint nothing but take the pointer, at
+    // their depth (after a window behind them, they are overlays with input).
+    collect3DRenderingContextLayers(layers, PlaneSpace::Page, PlaneInput::Included);
     Vector<std::pair<Plane*, std::optional<SkPath>>> painted;
     SkiaCompositingLayer3DRenderingContext::paint(WTF::move(layers), [&](SkiaCompositingLayer& layer, std::optional<SkPath> piece) {
         auto index = planes.findIf([&](const auto& plane) { return plane.layer == &layer; });
@@ -1402,9 +1417,15 @@ void SkiaCompositingLayer::collectExported3DRenderingContext(Vector<Exported>& e
         if (!piece || plane->crossed || i == *plane->paintedLast)
             continue;
         const auto region = covers(plane, piece);
+        const bool paints = plane->layer->paintsIn3DRenderingContext();
         for (size_t j = i + 1; j < *plane->paintedLast && !plane->crossed; ++j) {
-            if (painted[j].first != plane && region.intersects(covers(painted[j].first, painted[j].second)))
-                plane->crossed = true;
+            auto* other = painted[j].first;
+            if (other == plane || !region.intersects(covers(other, painted[j].second)))
+                continue;
+            // #159: a plane that paints nothing changes no pixel, so a painted
+            // one on both sides of it is not crossed; the input-only one is
+            // (its input is listed once, at its last piece).
+            (paints && !other->layer->paintsIn3DRenderingContext() ? other : plane)->crossed = true;
         }
     }
 
