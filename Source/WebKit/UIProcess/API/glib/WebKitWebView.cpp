@@ -103,6 +103,10 @@
 #include "WebKitPointerLockPermissionRequest.h"
 #endif
 
+#if PLATFORM(WPE)
+#include "WebKitClipboardPermissionRequestPrivate.h"
+#endif
+
 #if PLATFORM(GTK)
 #include "GUniquePtrGtk.h"
 #include "GtkUtilities.h"
@@ -599,6 +603,12 @@ void WebKitWebViewClient::themeColorDidChange()
 void WebKitWebViewClient::pageScaleFactorDidChange(WKWPE::View&)
 {
     webkitWebViewDidChangePageScale(m_webView);
+}
+
+void WebKitWebViewClient::requestDOMPasteAccess(WKWPE::View&, WebCore::SecurityOriginData&& origin, bool isMainFrame, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&& completionHandler)
+{
+    GRefPtr<WebKitClipboardPermissionRequest> request = adoptGRef(webkitClipboardPermissionRequestCreate(WTF::move(origin), isMainFrame, WTF::move(completionHandler)));
+    webkitWebViewMakePermissionRequest(m_webView, WEBKIT_PERMISSION_REQUEST(request.get()));
 }
 
 #if ENABLE(FULLSCREEN_API)

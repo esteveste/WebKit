@@ -57,6 +57,7 @@ private:
     WebKit::WebKitWebResourceLoadManager* webResourceLoadManager() override;
     void themeColorDidChange() override;
     void pageScaleFactorDidChange(WKWPE::View&) override;
+    void requestDOMPasteAccess(WKWPE::View&, WebCore::SecurityOriginData&&, bool isMainFrame, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&&) override;
 
 #if ENABLE(FULLSCREEN_API)
     bool enterFullScreen(WKWPE::View&) override;

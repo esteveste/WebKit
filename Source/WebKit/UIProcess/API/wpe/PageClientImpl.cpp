@@ -36,6 +36,7 @@
 #include "WPEWebViewLegacy.h"
 #include "WPEWebViewPlatform.h"
 #include "WebColorPicker.h"
+#include "WebFrameProxy.h"
 #include "WebContextMenuProxy.h"
 #include "WebContextMenuProxyWPE.h"
 #include "WebDataListSuggestionsDropdown.h"
@@ -539,39 +540,55 @@ void PageClientImpl::beganExitFullScreen(const WebCore::IntRect& /* initialFrame
 
 #endif // ENABLE(FULLSCREEN_API)
 
-void PageClientImpl::requestDOMPasteAccess(WebCore::DOMPasteAccessCategory, WebCore::DOMPasteRequiresInteraction requiresInteraction, WebCore::FrameIdentifier, const WebCore::IntRect&, const String& originIdentifier, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&& completionHandler)
+void PageClientImpl::requestDOMPasteAccess(WebCore::DOMPasteAccessCategory, WebCore::DOMPasteRequiresInteraction requiresInteraction, WebCore::FrameIdentifier frameID, const WebCore::IntRect&, const String& originIdentifier, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&& completionHandler)
 {
 #if ENABLE(WPE_PLATFORM)
-    if (auto* view = m_view.wpeView()) {
-        if (requiresInteraction == WebCore::DOMPasteRequiresInteraction::No) {
-            // The page's own custom data, read without blocking this process.
-            struct Request {
-                String originIdentifier;
-                CompletionHandler<void(WebCore::DOMPasteAccessResponse)> completionHandler;
-            };
-            auto* clipboard = wpe_display_get_clipboard(wpe_view_get_display(view));
-            wpe_clipboard_read_async(clipboard, WebCore::PasteboardCustomData::wpeType().characters(), G_PRIORITY_DEFAULT, nullptr, [](GObject* object, GAsyncResult* result, gpointer userData) {
-                std::unique_ptr<Request> request(static_cast<Request*>(userData));
-                GRefPtr<GInputStream> stream = adoptGRef(wpe_clipboard_read_finish(WPE_CLIPBOARD(object), result, nullptr));
-                if (!stream) {
-                    request->completionHandler(WebCore::DOMPasteAccessResponse::DeniedForGesture);
-                    return;
-                }
-                GRefPtr<GOutputStream> memory = adoptGRef(g_memory_output_stream_new_resizable());
-                g_output_stream_splice_async(memory.get(), stream.get(), static_cast<GOutputStreamSpliceFlags>(G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE | G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET), G_PRIORITY_DEFAULT, nullptr, [](GObject* object, GAsyncResult* result, gpointer userData) {
-                    std::unique_ptr<Request> request(static_cast<Request*>(userData));
-                    bool same = false;
-                    if (g_output_stream_splice_finish(G_OUTPUT_STREAM(object), result, nullptr) != -1) {
-                        GRefPtr<GBytes> bytes = adoptGRef(g_memory_output_stream_steal_as_bytes(G_MEMORY_OUTPUT_STREAM(object)));
-                        Ref buffer = WebCore::SharedBuffer::create(bytes.get());
-                        same = WebCore::PasteboardCustomData::fromSharedBuffer(buffer.get()).origin() == request->originIdentifier;
-                    }
-                    request->completionHandler(same ? WebCore::DOMPasteAccessResponse::GrantedForGesture : WebCore::DOMPasteAccessResponse::DeniedForGesture);
-                }, request.release());
-            }, new Request { originIdentifier, WTF::move(completionHandler) });
+    if (auto* wpeView = m_view.wpeView()) {
+        // Who asks: the view's client decides (a WebKitClipboardPermissionRequest), as on GTK.
+        RefPtr frame = WebFrameProxy::webFrame(frameID);
+        struct Request {
+            Ref<WKWPE::View> view;
+            WebCore::SecurityOriginData origin;
+            bool isMainFrame;
+            String originIdentifier;
+            CompletionHandler<void(WebCore::DOMPasteAccessResponse)> completionHandler;
+
+            void ask()
+            {
+                Ref protectedView = view;
+                protectedView->client().requestDOMPasteAccess(protectedView, WTF::move(origin), isMainFrame, WTF::move(completionHandler));
+            }
+        };
+        std::unique_ptr<Request> request(new Request { Ref { m_view }, frame ? frame->securityOrigin()->data() : WebCore::SecurityOriginData::createOpaque(), frame && frame->isMainFrame(), originIdentifier, WTF::move(completionHandler) });
+        if (requiresInteraction == WebCore::DOMPasteRequiresInteraction::Yes) {
+            request->ask();
             return;
         }
-        // FIXME: add WebKitClipboardPermissionRequest support.
+
+        // The page's own custom data needs no permission; it is read without blocking this process.
+        auto* clipboard = wpe_display_get_clipboard(wpe_view_get_display(wpeView));
+        wpe_clipboard_read_async(clipboard, WebCore::PasteboardCustomData::wpeType().characters(), G_PRIORITY_DEFAULT, nullptr, [](GObject* object, GAsyncResult* result, gpointer userData) {
+            std::unique_ptr<Request> request(static_cast<Request*>(userData));
+            GRefPtr<GInputStream> stream = adoptGRef(wpe_clipboard_read_finish(WPE_CLIPBOARD(object), result, nullptr));
+            if (!stream) {
+                request->ask();
+                return;
+            }
+            GRefPtr<GOutputStream> memory = adoptGRef(g_memory_output_stream_new_resizable());
+            g_output_stream_splice_async(memory.get(), stream.get(), static_cast<GOutputStreamSpliceFlags>(G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE | G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET), G_PRIORITY_DEFAULT, nullptr, [](GObject* object, GAsyncResult* result, gpointer userData) {
+                std::unique_ptr<Request> request(static_cast<Request*>(userData));
+                if (g_output_stream_splice_finish(G_OUTPUT_STREAM(object), result, nullptr) != -1) {
+                    GRefPtr<GBytes> bytes = adoptGRef(g_memory_output_stream_steal_as_bytes(G_MEMORY_OUTPUT_STREAM(object)));
+                    Ref buffer = WebCore::SharedBuffer::create(bytes.get());
+                    if (WebCore::PasteboardCustomData::fromSharedBuffer(buffer.get()).origin() == request->originIdentifier) {
+                        request->completionHandler(WebCore::DOMPasteAccessResponse::GrantedForGesture);
+                        return;
+                    }
+                }
+                request->ask();
+            }, request.release());
+        }, request.release());
+        return;
     }
 #endif
     completionHandler(WebCore::DOMPasteAccessResponse::DeniedForGesture);

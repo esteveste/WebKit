@@ -26,6 +26,8 @@
 #pragma once
 
 #include "UserMessage.h"
+#include <WebCore/DOMPasteAccess.h>
+#include <WebCore/SecurityOriginData.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -56,6 +58,7 @@ public:
     virtual WebKit::WebKitWebResourceLoadManager* webResourceLoadManager() { return nullptr; }
     virtual void themeColorDidChange() { }
     virtual void pageScaleFactorDidChange(WKWPE::View&) { }
+    virtual void requestDOMPasteAccess(WKWPE::View&, WebCore::SecurityOriginData&&, bool /* isMainFrame */, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&& completionHandler) { completionHandler(WebCore::DOMPasteAccessResponse::DeniedForGesture); }
 
 #if ENABLE(FULLSCREEN_API)
     virtual bool enterFullScreen(WKWPE::View&) { return false; };

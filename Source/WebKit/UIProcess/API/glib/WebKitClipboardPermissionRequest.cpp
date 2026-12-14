@@ -22,6 +22,7 @@
 
 #include "WebKitClipboardPermissionRequestPrivate.h"
 #include "WebKitPermissionRequest.h"
+#include "WebKitSecurityOriginPrivate.h"
 #include <wtf/glib/WTFGType.h>
 
 #if !ENABLE(2022_GLIB_API)
@@ -48,6 +49,9 @@ static void webkit_permission_request_interface_init(WebKitPermissionRequestInte
 
 struct _WebKitClipboardPermissionRequestPrivate {
     CompletionHandler<void(WebCore::DOMPasteAccessResponse)> completionHandler;
+    WebCore::SecurityOriginData securityOriginData;
+    WebKitSecurityOrigin* securityOrigin { nullptr };
+    bool isMainFrame { false };
 };
 
 WEBKIT_DEFINE_FINAL_TYPE_WITH_CODE(
@@ -84,6 +88,7 @@ static void webkitClipboardPermissionRequestDispose(GObject* object)
 {
     // Default behaviour when no decision has been made is denying the request.
     webkitClipboardPermissionRequestDeny(WEBKIT_PERMISSION_REQUEST(object));
+    g_clear_pointer(&WEBKIT_CLIPBOARD_PERMISSION_REQUEST(object)->priv->securityOrigin, webkit_security_origin_unref);
     G_OBJECT_CLASS(webkit_clipboard_permission_request_parent_class)->dispose(object);
 }
 
@@ -93,9 +98,49 @@ static void webkit_clipboard_permission_request_class_init(WebKitClipboardPermis
     objectClass->dispose = webkitClipboardPermissionRequestDispose;
 }
 
-WebKitClipboardPermissionRequest* webkitClipboardPermissionRequestCreate(CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&& completionHandler)
+WebKitClipboardPermissionRequest* webkitClipboardPermissionRequestCreate(WebCore::SecurityOriginData&& securityOriginData, bool isMainFrame, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&& completionHandler)
 {
     WebKitClipboardPermissionRequest* clipboardPermissionRequest = WEBKIT_CLIPBOARD_PERMISSION_REQUEST(g_object_new(WEBKIT_TYPE_CLIPBOARD_PERMISSION_REQUEST, nullptr));
     clipboardPermissionRequest->priv->completionHandler = WTF::move(completionHandler);
+    clipboardPermissionRequest->priv->securityOriginData = WTF::move(securityOriginData);
+    clipboardPermissionRequest->priv->isMainFrame = isMainFrame;
     return clipboardPermissionRequest;
+}
+
+/**
+ * webkit_clipboard_permission_request_get_security_origin:
+ * @request: a #WebKitClipboardPermissionRequest
+ *
+ * Get the security origin of the frame whose script asked to read the clipboard.
+ *
+ * Returns: (transfer none): a #WebKitSecurityOrigin
+ *
+ * Since: 2.54
+ */
+WebKitSecurityOrigin* webkit_clipboard_permission_request_get_security_origin(WebKitClipboardPermissionRequest* request)
+{
+    g_return_val_if_fail(WEBKIT_IS_CLIPBOARD_PERMISSION_REQUEST(request), nullptr);
+
+    auto* priv = request->priv;
+    if (!priv->securityOrigin)
+        priv->securityOrigin = webkitSecurityOriginCreate(WebCore::SecurityOriginData { priv->securityOriginData });
+    return priv->securityOrigin;
+}
+
+/**
+ * webkit_clipboard_permission_request_is_main_frame:
+ * @request: a #WebKitClipboardPermissionRequest
+ *
+ * Get whether the frame whose script asked to read the clipboard is the main frame
+ * of its web view, not a subframe.
+ *
+ * Returns: %TRUE for the main frame
+ *
+ * Since: 2.54
+ */
+gboolean webkit_clipboard_permission_request_is_main_frame(WebKitClipboardPermissionRequest* request)
+{
+    g_return_val_if_fail(WEBKIT_IS_CLIPBOARD_PERMISSION_REQUEST(request), FALSE);
+
+    return request->priv->isMainFrame;
 }

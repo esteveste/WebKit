@@ -21,6 +21,7 @@
 
 #include "WebKitClipboardPermissionRequest.h"
 #include <WebCore/DOMPasteAccess.h>
+#include <WebCore/SecurityOriginData.h>
 #include <wtf/CompletionHandler.h>
 
-WebKitClipboardPermissionRequest* webkitClipboardPermissionRequestCreate(CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&&);
+WebKitClipboardPermissionRequest* webkitClipboardPermissionRequestCreate(WebCore::SecurityOriginData&&, bool isMainFrame, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&&);
