@@ -32,6 +32,7 @@ void wpeToplevelWaylandSetOpaqueRectangles(WPEToplevelWayland*, WPERectangle*, u
 void wpeToplevelWaylandUpdateOpaqueRegion(WPEToplevelWayland*);
 void wpeToplevelWaylandSetHasPointer(WPEToplevelWayland*, bool);
 WPEView* wpeToplevelWaylandGetVisibleViewUnderPointer(WPEToplevelWayland*);
+WPEView* wpeToplevelWaylandGetVisibleView(WPEToplevelWayland*);
 void wpeToplevelWaylandSetIsFocused(WPEToplevelWayland*, bool);
 WPEView* wpeToplevelWaylandGetVisibleFocusedView(WPEToplevelWayland*);
 void wpeToplevelWaylandSetIsUnderTouch(WPEToplevelWayland*, bool);

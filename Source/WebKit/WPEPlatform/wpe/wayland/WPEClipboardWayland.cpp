@@ -48,10 +48,8 @@
  * protocol to share clipboard contents with other Wayland clients.
  */
 struct _WPEClipboardWaylandPrivate {
-    struct wl_data_device* wlDataDevice;
     struct wl_data_offer* offer;
     struct wl_data_source* source;
-    GRefPtr<GPtrArray> formats;
 };
 WEBKIT_DEFINE_FINAL_TYPE(WPEClipboardWayland, wpe_clipboard_wayland, WPE_TYPE_CLIPBOARD, WPEClipboard)
 
@@ -68,14 +66,7 @@ static const struct wl_data_source_listener wlDataSourceListener = {
             return;
         }
 
-        auto* content = wpe_clipboard_get_content(WPE_CLIPBOARD(data));
-        if (!content) {
-            close(fd);
-            return;
-        }
-
-        GRefPtr<GOutputStream> stream = adoptGRef(g_unix_output_stream_new(fd, TRUE));
-        wpe_clipboard_content_serialize(content, mimeType, stream.get());
+        WPE::DataDeviceWayland::send(wpe_clipboard_get_content(WPE_CLIPBOARD(data)), mimeType, fd);
     },
     // cancelled
     [](void* data, wl_data_source* source) {
@@ -83,9 +74,8 @@ static const struct wl_data_source_listener wlDataSourceListener = {
         if (priv->source != source)
             return;
 
-        g_clear_pointer(&priv->offer, wl_data_offer_destroy);
+        g_clear_pointer(&priv->offer, WPE::DataDeviceWayland::destroyOffer);
         g_clear_pointer(&priv->source, wl_data_source_destroy);
-        priv->formats = nullptr;
 
         auto* clipboard = WPE_CLIPBOARD(data);
         WPE_CLIPBOARD_GET_CLASS(clipboard)->changed(clipboard, nullptr, FALSE, nullptr);
@@ -101,90 +91,22 @@ static const struct wl_data_source_listener wlDataSourceListener = {
     }
 };
 
-static const struct wl_data_offer_listener  wlDataOfferListener = {
-    // offer
-    [](void* data, wl_data_offer* offer, const char* mimeType) {
-        auto* priv = WPE_CLIPBOARD_WAYLAND(data)->priv;
-        if (priv->offer != offer)
-            return;
-
-        const auto* format = g_intern_string(mimeType);
-        if (!g_ptr_array_find(priv->formats.get(), format, nullptr))
-            g_ptr_array_add(priv->formats.get(), static_cast<gpointer>(const_cast<char*>(format)));
-    },
-    // source_actions
-    [](void*, wl_data_offer*, uint32_t /*sourceActions*/) {
-    },
-    // action
-    [](void*, wl_data_offer*, uint32_t /*dndAction*/) {
-    }
-};
-
-static const struct wl_data_device_listener wlDataDeviceListener = {
-    // data_offer
-    [](void* data, wl_data_device*, wl_data_offer* offer) {
-        auto* priv = WPE_CLIPBOARD_WAYLAND(data)->priv;
-        g_clear_pointer(&priv->offer, wl_data_offer_destroy);
-        priv->offer = offer;
-        wl_data_offer_add_listener(priv->offer, &wlDataOfferListener, data);
-
-#if GLIB_CHECK_VERSION(2, 74, 0)
-        priv->formats = adoptGRef(g_ptr_array_new_null_terminated(3, nullptr, TRUE));
-#else
-        priv->formats = adoptGRef(g_ptr_array_new());
-#endif
-    },
-    // enter
-    [](void*, wl_data_device*, uint32_t /*serial*/, wl_surface*, wl_fixed_t /*x*/, wl_fixed_t /*y*/, wl_data_offer*) {
-    },
-    // leave
-    [](void*, wl_data_device*) {
-    },
-    // motion
-    [](void*, wl_data_device*, uint32_t /*time*/, wl_fixed_t /*x*/, wl_fixed_t /*y*/) {
-    },
-    // drop
-    [](void*, wl_data_device*) {
-    },
-    // selection
-    [](void* data, wl_data_device*, wl_data_offer* offer) {
-        auto* priv = WPE_CLIPBOARD_WAYLAND(data)->priv;
-        GRefPtr<GPtrArray> formats;
-        if (offer) {
-            if (priv->offer == offer) {
-#if !GLIB_CHECK_VERSION(2, 74, 0)
-                // Null-terminate pdata without counting the terminator in len.
-                g_ptr_array_add(priv->formats.get(), nullptr);
-                g_ptr_array_set_size(priv->formats.get(), priv->formats->len - 1);
-#endif
-                formats = std::exchange(priv->formats, nullptr);
-            } else {
-                g_clear_pointer(&priv->offer, wl_data_offer_destroy);
-                priv->formats = nullptr;
-            }
-        }
-
-        if (priv->source)
-            return;
-
-        auto* clipboard = WPE_CLIPBOARD(data);
-        WPE_CLIPBOARD_GET_CLASS(clipboard)->changed(clipboard, formats.get(), FALSE, nullptr);
-    }
-};
-
 static void wpeClipboardWaylandConstructed(GObject *object)
 {
     G_OBJECT_CLASS(wpe_clipboard_wayland_parent_class)->constructed(object);
 
     auto* clipboard = WPE_CLIPBOARD(object);
-    auto* display = WPE_DISPLAY_WAYLAND(wpe_clipboard_get_display(clipboard));
-    auto* seat = wpeDisplayWaylandGetSeat(display);
-    ASSERT(seat);
-    auto* wlDataDeviceManager = wpeDisplayWaylandGetDataDeviceManager(display);
-    ASSERT(wlDataDeviceManager);
-    auto* priv = WPE_CLIPBOARD_WAYLAND(clipboard)->priv;
-    priv->wlDataDevice = wl_data_device_manager_get_data_device(wlDataDeviceManager, seat->seat());
-    wl_data_device_add_listener(priv->wlDataDevice, &wlDataDeviceListener, clipboard);
+    auto* dataDevice = wpeDisplayWaylandGetDataDevice(WPE_DISPLAY_WAYLAND(wpe_clipboard_get_display(clipboard)));
+    ASSERT(dataDevice);
+    dataDevice->setSelectionHandler([clipboard](struct wl_data_offer* offer, GPtrArray* formats) {
+        auto* priv = WPE_CLIPBOARD_WAYLAND(clipboard)->priv;
+        g_clear_pointer(&priv->offer, WPE::DataDeviceWayland::destroyOffer);
+        priv->offer = offer;
+        if (priv->source)
+            return;
+
+        WPE_CLIPBOARD_GET_CLASS(clipboard)->changed(clipboard, offer ? formats : nullptr, FALSE, nullptr);
+    });
 }
 
 static void wpeClipboardWaylandDispose(GObject* object)
@@ -254,9 +176,8 @@ static void wpeClipboardWaylandChanged(WPEClipboard* clipboard, GPtrArray* forma
 {
     if (isLocal) {
         auto* priv = WPE_CLIPBOARD_WAYLAND(clipboard)->priv;
-        g_clear_pointer(&priv->offer, wl_data_offer_destroy);
+        g_clear_pointer(&priv->offer, WPE::DataDeviceWayland::destroyOffer);
         g_clear_pointer(&priv->source, wl_data_source_destroy);
-        priv->formats = nullptr;
 
         auto* display = WPE_DISPLAY_WAYLAND(wpe_clipboard_get_display(clipboard));
         auto* wlDataDeviceManager = wpeDisplayWaylandGetDataDeviceManager(display);
@@ -270,7 +191,7 @@ static void wpeClipboardWaylandChanged(WPEClipboard* clipboard, GPtrArray* forma
         }
 
         auto* seat = wpeDisplayWaylandGetSeat(display);
-        wl_data_device_set_selection(priv->wlDataDevice, priv->source, seat->keyboardSerial());
+        wl_data_device_set_selection(wpeDisplayWaylandGetDataDevice(display)->device(), priv->source, seat->keyboardSerial());
     }
 
     WPE_CLIPBOARD_CLASS(wpe_clipboard_wayland_parent_class)->changed(clipboard, formats, isLocal, content);
@@ -292,9 +213,10 @@ static void wpe_clipboard_wayland_class_init(WPEClipboardWaylandClass* clipboard
 void wpeClipboardWaylandInvalidate(WPEClipboardWayland* clipboard)
 {
     auto* priv = clipboard->priv;
-    g_clear_pointer(&priv->offer, wl_data_offer_destroy);
+    g_clear_pointer(&priv->offer, WPE::DataDeviceWayland::destroyOffer);
     g_clear_pointer(&priv->source, wl_data_source_destroy);
-    g_clear_pointer(&priv->wlDataDevice, wl_data_device_destroy);
+    if (auto* dataDevice = wpeDisplayWaylandGetDataDevice(WPE_DISPLAY_WAYLAND(wpe_clipboard_get_display(WPE_CLIPBOARD(clipboard)))))
+        dataDevice->setSelectionHandler(nullptr);
 }
 
 /**

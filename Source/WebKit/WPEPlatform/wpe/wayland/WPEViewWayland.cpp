@@ -714,6 +714,16 @@ static void wpeViewWaylandSetOpaqueRectangles(WPEView* view, WPERectangle* rects
         wpeToplevelWaylandSetOpaqueRectangles(WPE_TOPLEVEL_WAYLAND(toplevel), !priv->opaqueRegion.isEmpty() ? priv->opaqueRegion.mutableSpan().data() : nullptr, priv->opaqueRegion.size());
 }
 
+static WPEDrag* wpeViewWaylandBeginDrag(WPEView* view, WPEClipboardContent* content, WPEDragAction actions, GError** error)
+{
+    auto* dataDevice = wpeDisplayWaylandGetDataDevice(WPE_DISPLAY_WAYLAND(wpe_view_get_display(view)));
+    if (!dataDevice) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "The compositor has no data device manager");
+        return nullptr;
+    }
+    return dataDevice->beginDrag(view, content, actions, error);
+}
+
 static gboolean wpeViewWaylandCanBeMapped(WPEView* view)
 {
     if (auto* toplevel = wpe_view_get_toplevel(view))
@@ -735,6 +745,7 @@ static void wpe_view_wayland_class_init(WPEViewWaylandClass* viewWaylandClass)
     viewClass->set_cursor_from_bytes = wpeViewWaylandSetCursorFromBytes;
     viewClass->set_opaque_rectangles = wpeViewWaylandSetOpaqueRectangles;
     viewClass->can_be_mapped = wpeViewWaylandCanBeMapped;
+    viewClass->begin_drag = wpeViewWaylandBeginDrag;
 }
 
 /**
