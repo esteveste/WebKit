@@ -45,7 +45,7 @@ G_BEGIN_DECLS
  * (wpe_buffer_get_layers_version()) before it reads any layers: with another
  * one, it would misread them.
  */
-#define WPE_BUFFER_LAYERS_VERSION 10
+#define WPE_BUFFER_LAYERS_VERSION 11
 
 /**
  * WPEBufferLayerUnrepresented:
@@ -376,7 +376,9 @@ typedef enum {
  *   with this paint
  * @backdrop: (nullable): a backdrop-filter drawn under it: for contents, its
  *   element's (or, of an export's later layers, that of the element that
- *   starts it). A hole has none yet
+ *   starts it); for a hole outside every export whose window is the
+ *   embedder's, its element's own, in the hole's pixels, drawn under the
+ *   window
  * @has_image: for contents, whether a background fixed to the page starts it
  *   (an element's background-attachment: fixed, on the export or in it), for
  *   the embedder to draw under the layer's pixels (after its backdrop), with

@@ -1648,6 +1648,28 @@ void SkiaCompositingLayer::collectExportedLayer(Vector<Exported>& exported, cons
         // none of its effects is left to the embedder. Without, one the page
         // would composite is laid out as the embedder's (WANTED).
         const bool embedder = isEmbedderHole();
+        // Bruma #333: its own backdrop-filter outside every export (a window
+        // with no frame) reads what is behind it on the screen, as a frame's
+        // glass does (step 5): given to its entry, left unpainted, for the
+        // embedder to draw under the window. In an export it starts a
+        // segment (assignExportSegments); under a backdrop root, or with the
+        // window composited here, WebKit paints it.
+        if (m_backdrop.filter && embedder && !ancestry.inExport && !isPaintRoot && !hole.hidden && !ancestry.belowBackdropRoot) {
+            Exported::Backdrop backdrop;
+            backdrop.rect = mapAxisAligned(TransformationMatrix().scale(deviceScale), m_backdrop.clipRect);
+            if (m_backdrop.steps && !(m_mask && !m_mask->m_clipPath)
+                && foldGlassClips(backdrop, own.innerClips.span().subspan(ancestry.innerClips.size()), own.innerClipPaths.span().subspan(ancestry.innerClipPaths.size()), hole.toPixels)) {
+                backdrop.id = m_exportBackdropID;
+                backdrop.steps = *m_backdrop.steps;
+                for (auto& step : backdrop.steps) {
+                    if (step.kind == SkiaCompositingLayerFilters::Step::Kind::Blur)
+                        step.values[0] *= deviceScale;
+                }
+                hole.backdrop = WTF::move(backdrop);
+                m_backdrop.exported = true;
+            } else
+                hole.unrepresented.add(Unrepresented::Backdrop);
+        }
         if (own.masked)
             hole.unrepresented.add(Unrepresented::Mask);
         if (own.filtered)
