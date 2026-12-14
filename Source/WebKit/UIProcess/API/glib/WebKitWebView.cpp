@@ -4499,7 +4499,7 @@ void webkitWebViewRunJavascriptWithoutForcedUserGestures(WebKitWebView* webView,
     webkitWebViewRunJavaScriptWithParams(webView, WTF::move(params), nullptr, RunJavascriptReturnType::JSCValue, WTF::move(task));
 }
 
-static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, const char* script, gssize length, const char* worldName, const char* sourceURI, RunJavascriptReturnType returnType, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, const char* script, gssize length, const char* worldName, const char* sourceURI, RunJavascriptReturnType returnType, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData, ForceUserGesture forceUserGesture = ForceUserGesture::Yes)
 {
     g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
     g_return_if_fail(script);
@@ -4515,7 +4515,7 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
         URL({ }, String::fromUTF8(sourceURI)),
         RunAsAsyncFunction::No,
         std::nullopt,
-        ForceUserGesture::Yes,
+        forceUserGesture,
         RemoveTransientActivation::Yes
     };
     webkitWebViewRunJavaScriptWithParams(webView, WTF::move(params), worldName, returnType, WTF::move(task));
@@ -4607,6 +4607,30 @@ void webkit_web_view_evaluate_javascript(WebKitWebView* webView, const char* scr
  *
  * Since: 2.40
  */
+/**
+ * webkit_web_view_evaluate_javascript_without_user_gesture:
+ * @web_view: a #WebKitWebView
+ * @script: the script to evaluate
+ * @length: length of @script, or -1 if @script is a nul-terminated string
+ * @world_name: (nullable): the name of a #WebKitScriptWorld or %NULL to use the default
+ * @source_uri: (nullable): the source URI
+ * @cancellable: (nullable): a #GCancellable or %NULL to ignore
+ * @callback: (scope async): a #GAsyncReadyCallback to call when the script finished
+ * @user_data: the data to pass to callback function
+ *
+ * As webkit_web_view_evaluate_javascript(), but the script runs as a script of the
+ * page would, with no user gesture: what needs transient activation (writing the
+ * clipboard, opening a popup, entering fullscreen) is allowed only if the person's
+ * own input activated the page. Use it to deliver events that the person did not
+ * cause. Finish it with webkit_web_view_evaluate_javascript_finish().
+ *
+ * Since: 2.54
+ */
+void webkit_web_view_evaluate_javascript_without_user_gesture(WebKitWebView* webView, const char* script, gssize length, const char* worldName, const char* sourceURI, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+{
+    webkitWebViewEvaluateJavascriptInternal(webView, script, length, worldName, sourceURI, RunJavascriptReturnType::JSCValue, cancellable, callback, userData, ForceUserGesture::No);
+}
+
 JSCValue* webkit_web_view_evaluate_javascript_finish(WebKitWebView* webView, GAsyncResult* result, GError** error)
 {
     g_return_val_if_fail(WEBKIT_IS_WEB_VIEW(webView), nullptr);

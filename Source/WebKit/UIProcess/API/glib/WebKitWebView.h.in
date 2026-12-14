@@ -680,6 +680,16 @@ webkit_web_view_evaluate_javascript                  (WebKitWebView             
                                                       GAsyncReadyCallback        callback,
                                                       gpointer                   user_data);
 
+WEBKIT_API void
+webkit_web_view_evaluate_javascript_without_user_gesture (WebKitWebView             *web_view,
+                                                          const char                *script,
+                                                          gssize                     length,
+                                                          const char                *world_name,
+                                                          const char                *source_uri,
+                                                          GCancellable              *cancellable,
+                                                          GAsyncReadyCallback        callback,
+                                                          gpointer                   user_data);
+
 WEBKIT_API JSCValue *
 webkit_web_view_evaluate_javascript_finish           (WebKitWebView             *web_view,
                                                       GAsyncResult              *result,
