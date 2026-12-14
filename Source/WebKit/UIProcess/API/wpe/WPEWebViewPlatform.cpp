@@ -467,6 +467,11 @@ gboolean ViewPlatform::handleEvent(WPEEvent* event)
         page().handleTouchEvent(nullptr, NativeWebTouchEvent(event, touchPointsForEvent(event)));
 #endif
         return TRUE;
+    case WPE_EVENT_DROP_ENTER:
+    case WPE_EVENT_DROP_MOTION:
+    case WPE_EVENT_DROP_LEAVE:
+    case WPE_EVENT_DROP_DROP:
+        return FALSE;
     };
     return FALSE;
 }

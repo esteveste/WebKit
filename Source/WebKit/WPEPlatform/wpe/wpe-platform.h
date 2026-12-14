@@ -38,6 +38,8 @@
 #include <wpe/WPEDRMDevice.h>
 #include <wpe/WPEDefines.h>
 #include <wpe/WPEDisplay.h>
+#include <wpe/WPEDrag.h>
+#include <wpe/WPEDrop.h>
 #include <wpe/WPEEGLError.h>
 #include <wpe/WPEEnumTypes.h>
 #include <wpe/WPEEvent.h>

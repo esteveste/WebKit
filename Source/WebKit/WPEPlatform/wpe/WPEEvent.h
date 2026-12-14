@@ -32,6 +32,7 @@
 
 #include <glib-object.h>
 #include <wpe/WPEDefines.h>
+#include <wpe/WPEDrop.h>
 #include <wpe/WPEView.h>
 
 G_BEGIN_DECLS
@@ -55,6 +56,10 @@ typedef struct _WPEEvent WPEEvent;
  * @WPE_EVENT_TOUCH_UP: a touch point was removed.
  * @WPE_EVENT_TOUCH_MOVE: a touch point moved.
  * @WPE_EVENT_TOUCH_CANCEL: a touch point was canceled.
+ * @WPE_EVENT_DROP_ENTER: a drag entered the view.
+ * @WPE_EVENT_DROP_MOTION: a drag moved over the view.
+ * @WPE_EVENT_DROP_LEAVE: a drag left the view, or ended elsewhere.
+ * @WPE_EVENT_DROP_DROP: a drag was dropped on the view.
  *
  * The type of a [struct@Event].
  */
@@ -75,7 +80,12 @@ typedef enum {
     WPE_EVENT_TOUCH_DOWN,
     WPE_EVENT_TOUCH_UP,
     WPE_EVENT_TOUCH_MOVE,
-    WPE_EVENT_TOUCH_CANCEL
+    WPE_EVENT_TOUCH_CANCEL,
+
+    WPE_EVENT_DROP_ENTER,
+    WPE_EVENT_DROP_MOTION,
+    WPE_EVENT_DROP_LEAVE,
+    WPE_EVENT_DROP_DROP
 } WPEEventType;
 
 /**
@@ -229,6 +239,14 @@ WPE_API WPEEvent      *wpe_event_touch_new                      (WPEEventType   
                                                                  double         x,
                                                                  double         y);
 WPE_API guint32        wpe_event_touch_get_sequence_id          (WPEEvent      *event);
+
+WPE_API WPEEvent      *wpe_event_drop_new                       (WPEEventType   type,
+                                                                 WPEView       *view,
+                                                                 WPEDrop       *drop,
+                                                                 guint32        time,
+                                                                 double         x,
+                                                                 double         y);
+WPE_API WPEDrop       *wpe_event_drop_get_drop                  (WPEEvent      *event);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(WPEEvent, wpe_event_unref)
 

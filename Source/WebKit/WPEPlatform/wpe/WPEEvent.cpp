@@ -79,6 +79,12 @@ struct WPEEventTouch {
 #endif
 };
 
+struct WPEEventDrop {
+    GRefPtr<WPEDrop> drop;
+    double x { 0 };
+    double y { 0 };
+};
+
 /**
  * WPEEvent: (ref-func wpe_event_ref) (unref-func wpe_event_unref)
  *
@@ -102,7 +108,7 @@ struct _WPEEvent {
         GDestroyNotify destroyFunction { nullptr };
     } userData;
 
-    Variant<WPEEventPointerButton, WPEEventPointerMove, WPEEventScroll, WPEEventKeyboard, WPEEventTouch> variant;
+    Variant<WPEEventPointerButton, WPEEventPointerMove, WPEEventScroll, WPEEventKeyboard, WPEEventTouch, WPEEventDrop> variant;
 
     int referenceCount { 1 };
 };
@@ -304,6 +310,13 @@ gboolean wpe_event_get_position(WPEEvent* event, double* x, double* y)
                 *x = touch.x;
             if (y)
                 *y = touch.y;
+            return TRUE;
+        },
+        [&x, &y](const WPEEventDrop& drop) -> gboolean {
+            if (x)
+                *x = drop.x;
+            if (y)
+                *y = drop.y;
             return TRUE;
         },
         [](const auto&) -> gboolean { return FALSE; }
@@ -591,6 +604,45 @@ guint32 wpe_event_touch_get_sequence_id(WPEEvent* event)
     g_return_val_if_fail(event->type == WPE_EVENT_TOUCH_DOWN || event->type == WPE_EVENT_TOUCH_UP || event->type == WPE_EVENT_TOUCH_MOVE || event->type == WPE_EVENT_TOUCH_CANCEL, 0);
 
     return std::get<WPEEventTouch>(event->variant).sequenceID;
+}
+
+/**
+ * wpe_event_drop_new:
+ * @type: a #WPEEventType (%WPE_EVENT_DROP_ENTER, %WPE_EVENT_DROP_MOTION, %WPE_EVENT_DROP_LEAVE or %WPE_EVENT_DROP_DROP)
+ * @view: a #WPEView
+ * @drop: the #WPEDrop of the drag
+ * @time: the event timestamp
+ * @x: the x coordinate of the pointer in @view
+ * @y: the y coordinate of the pointer in @view
+ *
+ * Create a #WPEEvent for a drag over @view, as #GdkDNDEvent.
+ *
+ * Returns: (transfer full): a newly allocated #WPEEvent.
+ */
+WPEEvent* wpe_event_drop_new(WPEEventType type, WPEView* view, WPEDrop* drop, guint32 time, double x, double y)
+{
+    g_return_val_if_fail(type == WPE_EVENT_DROP_ENTER || type == WPE_EVENT_DROP_MOTION || type == WPE_EVENT_DROP_LEAVE || type == WPE_EVENT_DROP_DROP, nullptr);
+    g_return_val_if_fail(WPE_IS_VIEW(view), nullptr);
+    g_return_val_if_fail(WPE_IS_DROP(drop), nullptr);
+
+    return new _WPEEvent { view, type, WPE_INPUT_SOURCE_MOUSE, time, { nullptr, nullptr }, WPEEventDrop { drop, x, y }, 1 };
+}
+
+/**
+ * wpe_event_drop_get_drop:
+ * @event: a #WPEEvent
+ *
+ * Get the #WPEDrop of a drop event (%WPE_EVENT_DROP_ENTER, %WPE_EVENT_DROP_MOTION,
+ * %WPE_EVENT_DROP_LEAVE or %WPE_EVENT_DROP_DROP), as gdk_dnd_event_get_drop().
+ *
+ * Returns: (transfer none): a #WPEDrop
+ */
+WPEDrop* wpe_event_drop_get_drop(WPEEvent* event)
+{
+    g_return_val_if_fail(event, nullptr);
+    g_return_val_if_fail(event->type == WPE_EVENT_DROP_ENTER || event->type == WPE_EVENT_DROP_MOTION || event->type == WPE_EVENT_DROP_LEAVE || event->type == WPE_EVENT_DROP_DROP, nullptr);
+
+    return std::get<WPEEventDrop>(event->variant).drop.get();
 }
 
 #if ENABLE(DEVELOPER_MODE)

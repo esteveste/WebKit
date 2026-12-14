@@ -1208,3 +1208,32 @@ WPEViewAccessible* wpe_view_get_accessible(WPEView* view)
 
     return nullptr;
 }
+
+/**
+ * wpe_view_begin_drag:
+ * @view: a #WPEView
+ * @content: the #WPEClipboardContent the drag carries
+ * @actions: the actions the source allows
+ * @error: return location for a #GError, or %NULL
+ *
+ * Start a drag and drop operation from @view with the pointer button that is
+ * pressed on it, as gdk_drag_begin() does. Set its icon with
+ * [method@Drag.set_icon]; the platform ends it with [method@Drag.finish] or
+ * [method@Drag.cancel].
+ *
+ * Returns: (transfer full) (nullable): the platform's #WPEDrag, or %NULL with
+ *    @error set when the platform cannot start one (no implementation, or no
+ *    button held on @view)
+ */
+WPEDrag* wpe_view_begin_drag(WPEView* view, WPEClipboardContent* content, WPEDragAction actions, GError** error)
+{
+    g_return_val_if_fail(WPE_IS_VIEW(view), nullptr);
+    g_return_val_if_fail(content, nullptr);
+
+    auto* viewClass = WPE_VIEW_GET_CLASS(view);
+    if (!viewClass->begin_drag) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "The platform has no drag and drop");
+        return nullptr;
+    }
+    return viewClass->begin_drag(view, content, actions, error);
+}

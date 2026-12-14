@@ -27,6 +27,7 @@
 #include "WPEClipboard.h"
 
 #include "GRefPtrWPE.h"
+#include "WPEClipboardPrivate.h"
 #include "WPEDisplay.h"
 #include <optional>
 #include <wtf/FastMalloc.h>
@@ -262,10 +263,8 @@ const char* const* wpe_clipboard_get_formats(WPEClipboard* clipboard)
  * If the @clipboard is not local-only the contents will be advertised to the system
  * clipboard.
  */
-void wpe_clipboard_set_content(WPEClipboard* clipboard, WPEClipboardContent* content)
+GRefPtr<GPtrArray> wpeClipboardContentGetFormats(WPEClipboardContent* content)
 {
-    g_return_if_fail(WPE_IS_CLIPBOARD(clipboard));
-
     GRefPtr<GPtrArray> formats;
     if (content) {
 #if GLIB_CHECK_VERSION(2, 74, 0)
@@ -287,8 +286,14 @@ void wpe_clipboard_set_content(WPEClipboard* clipboard, WPEClipboardContent* con
         g_ptr_array_set_size(formats.get(), formats->len - 1);
 #endif
     }
+    return formats;
+}
 
-    WPE_CLIPBOARD_GET_CLASS(clipboard)->changed(clipboard, formats.get(), TRUE, content);
+void wpe_clipboard_set_content(WPEClipboard* clipboard, WPEClipboardContent* content)
+{
+    g_return_if_fail(WPE_IS_CLIPBOARD(clipboard));
+
+    WPE_CLIPBOARD_GET_CLASS(clipboard)->changed(clipboard, wpeClipboardContentGetFormats(content).get(), TRUE, content);
 }
 
 /**
