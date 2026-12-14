@@ -54,9 +54,18 @@ struct _WPEClipboardClass
                         GPtrArray           *formats,
                         gboolean             is_local,
                         WPEClipboardContent *content);
+    void          (*read_async)  (WPEClipboard        *clipboard,
+                                  const char          *format,
+                                  int                  io_priority,
+                                  GCancellable        *cancellable,
+                                  GAsyncReadyCallback  callback,
+                                  gpointer             user_data);
+    GInputStream *(*read_finish) (WPEClipboard        *clipboard,
+                                  GAsyncResult        *result,
+                                  GError             **error);
 
     /*< private >*/
-    gpointer padding[8];
+    gpointer padding[6];
 };
 
 WPE_API WPEClipboard        *wpe_clipboard_new              (WPEDisplay          *display);
@@ -71,6 +80,15 @@ WPE_API GBytes              *wpe_clipboard_read_bytes       (WPEClipboard       
 WPE_API char                *wpe_clipboard_read_text        (WPEClipboard        *clipboard,
                                                              const char          *format,
                                                              gsize               *size);
+WPE_API void                 wpe_clipboard_read_async       (WPEClipboard        *clipboard,
+                                                             const char          *format,
+                                                             int                  io_priority,
+                                                             GCancellable        *cancellable,
+                                                             GAsyncReadyCallback  callback,
+                                                             gpointer             user_data);
+WPE_API GInputStream        *wpe_clipboard_read_finish      (WPEClipboard        *clipboard,
+                                                             GAsyncResult        *result,
+                                                             GError             **error);
 
 #define WPE_TYPE_CLIPBOARD_CONTENT (wpe_clipboard_content_get_type())
 

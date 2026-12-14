@@ -544,14 +544,32 @@ void PageClientImpl::requestDOMPasteAccess(WebCore::DOMPasteAccessCategory, WebC
 #if ENABLE(WPE_PLATFORM)
     if (auto* view = m_view.wpeView()) {
         if (requiresInteraction == WebCore::DOMPasteRequiresInteraction::No) {
+            // The page's own custom data, read without blocking this process.
+            struct Request {
+                String originIdentifier;
+                CompletionHandler<void(WebCore::DOMPasteAccessResponse)> completionHandler;
+            };
             auto* clipboard = wpe_display_get_clipboard(wpe_view_get_display(view));
-            if (GRefPtr<GBytes> bytes = adoptGRef(wpe_clipboard_read_bytes(clipboard, WebCore::PasteboardCustomData::wpeType().characters()))) {
-                Ref buffer = WebCore::SharedBuffer::create(bytes.get());
-                if (WebCore::PasteboardCustomData::fromSharedBuffer(buffer.get()).origin() == originIdentifier) {
-                    completionHandler(WebCore::DOMPasteAccessResponse::GrantedForGesture);
+            wpe_clipboard_read_async(clipboard, WebCore::PasteboardCustomData::wpeType().characters(), G_PRIORITY_DEFAULT, nullptr, [](GObject* object, GAsyncResult* result, gpointer userData) {
+                std::unique_ptr<Request> request(static_cast<Request*>(userData));
+                GRefPtr<GInputStream> stream = adoptGRef(wpe_clipboard_read_finish(WPE_CLIPBOARD(object), result, nullptr));
+                if (!stream) {
+                    request->completionHandler(WebCore::DOMPasteAccessResponse::DeniedForGesture);
                     return;
                 }
-            }
+                GRefPtr<GOutputStream> memory = adoptGRef(g_memory_output_stream_new_resizable());
+                g_output_stream_splice_async(memory.get(), stream.get(), static_cast<GOutputStreamSpliceFlags>(G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE | G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET), G_PRIORITY_DEFAULT, nullptr, [](GObject* object, GAsyncResult* result, gpointer userData) {
+                    std::unique_ptr<Request> request(static_cast<Request*>(userData));
+                    bool same = false;
+                    if (g_output_stream_splice_finish(G_OUTPUT_STREAM(object), result, nullptr) != -1) {
+                        GRefPtr<GBytes> bytes = adoptGRef(g_memory_output_stream_steal_as_bytes(G_MEMORY_OUTPUT_STREAM(object)));
+                        Ref buffer = WebCore::SharedBuffer::create(bytes.get());
+                        same = WebCore::PasteboardCustomData::fromSharedBuffer(buffer.get()).origin() == request->originIdentifier;
+                    }
+                    request->completionHandler(same ? WebCore::DOMPasteAccessResponse::GrantedForGesture : WebCore::DOMPasteAccessResponse::DeniedForGesture);
+                }, request.release());
+            }, new Request { originIdentifier, WTF::move(completionHandler) });
+            return;
         }
         // FIXME: add WebKitClipboardPermissionRequest support.
     }

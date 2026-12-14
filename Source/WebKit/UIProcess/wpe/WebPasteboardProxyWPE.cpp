@@ -46,6 +46,32 @@ namespace WebKit {
 using namespace WebCore;
 
 #if ENABLE(WPE_PLATFORM)
+// The clipboard's data for `format`, read without blocking this process: the
+// platform's stream spliced into memory asynchronously, as WebKitGTK's
+// Clipboard::readBuffer does. Null when it is not offered or the read failed.
+static void readClipboard(const char* format, CompletionHandler<void(GRefPtr<GBytes>&&)>&& completionHandler)
+{
+    using Handler = CompletionHandler<void(GRefPtr<GBytes>&&)>;
+    auto* clipboard = wpe_display_get_clipboard(wpe_display_get_primary());
+    wpe_clipboard_read_async(clipboard, format, G_PRIORITY_DEFAULT, nullptr, [](GObject* object, GAsyncResult* result, gpointer userData) {
+        std::unique_ptr<Handler> handler(static_cast<Handler*>(userData));
+        GRefPtr<GInputStream> stream = adoptGRef(wpe_clipboard_read_finish(WPE_CLIPBOARD(object), result, nullptr));
+        if (!stream) {
+            (*handler)(nullptr);
+            return;
+        }
+        GRefPtr<GOutputStream> memory = adoptGRef(g_memory_output_stream_new_resizable());
+        g_output_stream_splice_async(memory.get(), stream.get(), static_cast<GOutputStreamSpliceFlags>(G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE | G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET), G_PRIORITY_DEFAULT, nullptr, [](GObject* object, GAsyncResult* result, gpointer userData) {
+            std::unique_ptr<Handler> handler(static_cast<Handler*>(userData));
+            if (g_output_stream_splice_finish(G_OUTPUT_STREAM(object), result, nullptr) == -1) {
+                (*handler)(nullptr);
+                return;
+            }
+            (*handler)(adoptGRef(g_memory_output_stream_steal_as_bytes(G_MEMORY_OUTPUT_STREAM(object))));
+        }, handler.release());
+    }, new Handler(WTF::move(completionHandler)));
+}
+
 static Vector<String> clipboardFormats(WPEClipboard* clipboard)
 {
     const auto formats = span(wpe_clipboard_get_formats(clipboard));
@@ -76,10 +102,9 @@ void WebPasteboardProxy::readText(IPC::Connection&, const String&, const String&
 {
 #if ENABLE(WPE_PLATFORM)
     if (WKWPE::isUsingWPEPlatformAPI()) {
-        auto* clipboard = wpe_display_get_clipboard(wpe_display_get_primary());
-        gsize textLength;
-        GUniquePtr<char> text(wpe_clipboard_read_text(clipboard, pasteboardType.utf8().data(), &textLength));
-        completionHandler(String::fromUTF8(unsafeMakeSpan(text.get(), textLength)));
+        readClipboard(pasteboardType.utf8().data(), [completionHandler = WTF::move(completionHandler)](GRefPtr<GBytes>&& bytes) mutable {
+            completionHandler(bytes ? String::fromUTF8(byteCast<char8_t>(span(bytes.get()))) : String());
+        });
         return;
     }
 #endif
@@ -98,11 +123,10 @@ void WebPasteboardProxy::readBuffer(IPC::Connection&, const String&, const Strin
 {
 #if ENABLE(WPE_PLATFORM)
     if (WKWPE::isUsingWPEPlatformAPI()) {
-        auto* clipboard = wpe_display_get_clipboard(wpe_display_get_primary());
-        if (GRefPtr<GBytes> bytes = adoptGRef(wpe_clipboard_read_bytes(clipboard, pasteboardType.utf8().data()))) {
-            completionHandler(SharedBuffer::create(bytes.get()));
-            return;
-        }
+        readClipboard(pasteboardType.utf8().data(), [completionHandler = WTF::move(completionHandler)](GRefPtr<GBytes>&& bytes) mutable {
+            completionHandler(bytes ? RefPtr { SharedBuffer::create(bytes.get()) } : nullptr);
+        });
+        return;
     }
 #endif
     completionHandler({ });
@@ -158,8 +182,11 @@ void WebPasteboardProxy::typesSafeForDOMToReadAndWrite(IPC::Connection&, const S
 {
 #if ENABLE(WPE_PLATFORM)
     if (WKWPE::isUsingWPEPlatformAPI()) {
-        auto* clipboard = wpe_display_get_clipboard(wpe_display_get_primary());
-        if (GRefPtr<GBytes> bytes = adoptGRef(wpe_clipboard_read_bytes(clipboard, PasteboardCustomData::wpeType().characters()))) {
+        readClipboard(PasteboardCustomData::wpeType().characters(), [origin, completionHandler = WTF::move(completionHandler)](GRefPtr<GBytes>&& bytes) mutable {
+            if (!bytes) {
+                completionHandler({ });
+                return;
+            }
             ListHashSet<String> domTypes;
             Ref buffer = SharedBuffer::create(bytes.get());
             auto customData = PasteboardCustomData::fromSharedBuffer(buffer.get());
@@ -168,6 +195,7 @@ void WebPasteboardProxy::typesSafeForDOMToReadAndWrite(IPC::Connection&, const S
                     domTypes.add(type);
             }
 
+            auto* clipboard = wpe_display_get_clipboard(wpe_display_get_primary());
             for (const char* format : span(wpe_clipboard_get_formats(clipboard))) {
                 String formatString = String::fromUTF8(format);
                 if (formatString == PasteboardCustomData::wpeType())
@@ -177,8 +205,8 @@ void WebPasteboardProxy::typesSafeForDOMToReadAndWrite(IPC::Connection&, const S
                     domTypes.add(formatString);
             }
             completionHandler(copyToVector(domTypes));
-            return;
-        }
+        });
+        return;
     }
 #endif
     completionHandler({ });
@@ -305,12 +333,15 @@ void WebPasteboardProxy::readURLFromPasteboard(IPC::Connection& connection, uint
             return;
         }
 
-        auto* clipboard = wpe_display_get_clipboard(wpe_display_get_primary());
-        if (GRefPtr<GBytes> bytes = adoptGRef(wpe_clipboard_read_bytes(clipboard, "text/uri-list"))) {
+        readClipboard("text/uri-list", [completionHandler = WTF::move(completionHandler)](GRefPtr<GBytes>&& bytes) mutable {
+            if (!bytes) {
+                completionHandler({ }, { });
+                return;
+            }
             auto buffer = SharedBuffer::create(bytes.get());
             completionHandler(String(byteCast<Latin1Character>(buffer->span())), { });
-            return;
-        }
+        });
+        return;
     }
 #endif
     completionHandler({ }, { });
@@ -326,11 +357,10 @@ void WebPasteboardProxy::readBufferFromPasteboard(IPC::Connection& connection, s
             return;
         }
 
-        auto* clipboard = wpe_display_get_clipboard(wpe_display_get_primary());
-        if (GRefPtr<GBytes> bytes = adoptGRef(wpe_clipboard_read_bytes(clipboard, pasteboardType.utf8().data()))) {
-            completionHandler(SharedBuffer::create(bytes.get()));
-            return;
-        }
+        readClipboard(pasteboardType.utf8().data(), [completionHandler = WTF::move(completionHandler)](GRefPtr<GBytes>&& bytes) mutable {
+            completionHandler(bytes ? RefPtr { SharedBuffer::create(bytes.get()) } : nullptr);
+        });
+        return;
     }
 #endif
     completionHandler({ });

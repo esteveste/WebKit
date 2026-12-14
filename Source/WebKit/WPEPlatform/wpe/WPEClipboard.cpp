@@ -370,6 +370,74 @@ char* wpe_clipboard_read_text(WPEClipboard* clipboard, const char* format, gsize
 }
 
 /**
+ * wpe_clipboard_read_async:
+ * @clipboard: a #WPEClipboard
+ * @format: the MIME type format of the data to read
+ * @io_priority: the I/O priority of the request
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): callback to call when the request is satisfied
+ * @user_data: (closure): the data to pass to callback function
+ *
+ * Asynchronously get the contents of @clipboard for the given MIME type
+ * @format as a stream, without blocking while another client writes it.
+ * Local contents are served from memory. A platform that only implements
+ * the synchronous #WPEClipboardClass.read is called synchronously.
+ *
+ * When the operation is finished, @callback will be called. You can then
+ * call wpe_clipboard_read_finish() to get the result of the operation.
+ */
+void wpe_clipboard_read_async(WPEClipboard* clipboard, const char* format, int ioPriority, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+{
+    g_return_if_fail(WPE_IS_CLIPBOARD(clipboard));
+    g_return_if_fail(format && *format);
+
+    auto* priv = clipboard->priv;
+    const auto* internalFormat = g_intern_string(format);
+    auto* clipboardClass = WPE_CLIPBOARD_GET_CLASS(clipboard);
+    bool offered = priv->formats && g_ptr_array_find(priv->formats.get(), internalFormat, nullptr);
+    if (offered && !priv->isLocal && clipboardClass->read_async) {
+        clipboardClass->read_async(clipboard, internalFormat, ioPriority, cancellable, callback, userData);
+        return;
+    }
+
+    GRefPtr<GTask> task = adoptGRef(g_task_new(clipboard, cancellable, callback, userData));
+    g_task_set_source_tag(task.get(), reinterpret_cast<gpointer>(wpe_clipboard_read_async));
+    g_task_set_priority(task.get(), ioPriority);
+    if (!offered) {
+        g_task_return_new_error(task.get(), G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "The clipboard does not offer %s", format);
+        return;
+    }
+
+    if (GRefPtr<GBytes> bytes = adoptGRef(wpe_clipboard_read_bytes(clipboard, internalFormat))) {
+        g_task_return_pointer(task.get(), g_memory_input_stream_new_from_bytes(bytes.get()), g_object_unref);
+        return;
+    }
+    g_task_return_new_error(task.get(), G_IO_ERROR, G_IO_ERROR_FAILED, "Could not read %s from the clipboard", format);
+}
+
+/**
+ * wpe_clipboard_read_finish:
+ * @clipboard: a #WPEClipboard
+ * @result: a #GAsyncResult
+ * @error: return location for error or %NULL to ignore
+ *
+ * Finish an asynchronous operation started with wpe_clipboard_read_async().
+ *
+ * Returns: (transfer full) (nullable): a #GInputStream with the contents, or %NULL with @error set
+ */
+GInputStream* wpe_clipboard_read_finish(WPEClipboard* clipboard, GAsyncResult* result, GError** error)
+{
+    g_return_val_if_fail(WPE_IS_CLIPBOARD(clipboard), nullptr);
+
+    if (g_async_result_is_tagged(result, reinterpret_cast<gpointer>(wpe_clipboard_read_async)))
+        return static_cast<GInputStream*>(g_task_propagate_pointer(G_TASK(result), error));
+
+    auto* clipboardClass = WPE_CLIPBOARD_GET_CLASS(clipboard);
+    g_return_val_if_fail(clipboardClass->read_finish, nullptr);
+    return clipboardClass->read_finish(clipboard, result, error);
+}
+
+/**
  * wpe_clipboard_content_new:
  *
  * Create a new #WPEClipboardContent
