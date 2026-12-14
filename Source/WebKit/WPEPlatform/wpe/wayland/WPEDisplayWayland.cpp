@@ -112,6 +112,7 @@ struct _WPEDisplayWaylandPrivate {
     Vector<std::pair<uint32_t, uint64_t>> linuxDMABufFormats;
     std::unique_ptr<WPE::WaylandSeat> wlSeat;
     std::unique_ptr<WPE::WaylandCursor> wlCursor;
+    std::unique_ptr<WPE::DataDeviceWayland> dataDevice;
     GRefPtr<WPEDRMDevice> drmDevice;
     Vector<GRefPtr<WPEScreen>, 1> screens;
     GRefPtr<WPEClipboard> clipboard;
@@ -230,6 +231,7 @@ static void wpeDisplayWaylandDispose(GObject* object)
         wpeClipboardWaylandInvalidate(WPE_CLIPBOARD_WAYLAND(priv->clipboard.get()));
         priv->clipboard = nullptr;
     }
+    priv->dataDevice = nullptr;
     while (!priv->screens.isEmpty()) {
         auto screen = priv->screens.takeLast();
         wpe_screen_invalidate(screen.get());
@@ -446,8 +448,10 @@ static gboolean wpeDisplayWaylandSetup(WPEDisplayWayland* display, GError** erro
         xdg_wm_base_add_listener(priv->xdgWMBase, &xdgWMBaseListener, nullptr);
     if (priv->wlSeat) {
         priv->wlCursor = makeUnique<WPE::WaylandCursor>(display);
-        if (priv->wlDataDeviceManager)
+        if (priv->wlDataDeviceManager) {
+            priv->dataDevice = makeUnique<WPE::DataDeviceWayland>(display, priv->wlDataDeviceManager, priv->wlSeat->seat());
             priv->clipboard = adoptGRef(wpe_clipboard_wayland_new(display));
+        }
 
         priv->wlSeat->setAvailableInputDevicesChangedCallback([weakDisplay = GWeakPtr { display }](WPEAvailableInputDevices devices) {
             if (!weakDisplay)
@@ -614,6 +618,11 @@ WPE::WaylandCursor* wpeDisplayWaylandGetCursor(WPEDisplayWayland* display)
 struct wl_data_device_manager* wpeDisplayWaylandGetDataDeviceManager(WPEDisplayWayland* display)
 {
     return display->priv->wlDataDeviceManager;
+}
+
+WPE::DataDeviceWayland* wpeDisplayWaylandGetDataDevice(WPEDisplayWayland* display)
+{
+    return display->priv->dataDevice.get();
 }
 
 WPEScreen* wpeDisplayWaylandFindScreen(WPEDisplayWayland* display, struct wl_output* output)

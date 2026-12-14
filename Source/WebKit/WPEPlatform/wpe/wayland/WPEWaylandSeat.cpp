@@ -93,6 +93,7 @@ const struct wl_pointer_listener WaylandSeat::s_pointerListener = {
         GRefPtr<WPEView> view = wpeToplevelWaylandGetVisibleViewUnderPointer(seat.m_pointer.toplevel.get());
         wpeToplevelWaylandSetHasPointer(seat.m_pointer.toplevel.get(), false);
         seat.m_pointer.toplevel = nullptr;
+        seat.m_pointer.buttonSerial = 0;
 
         if (view)
             seat.emitPointerLeave(view.get());
@@ -123,13 +124,16 @@ const struct wl_pointer_listener WaylandSeat::s_pointerListener = {
         wpe_view_event(view.get(), event.get());
     },
     // button
-    [](void* data, struct wl_pointer*, uint32_t /*serial*/, uint32_t time, uint32_t button, uint32_t state)
+    [](void* data, struct wl_pointer*, uint32_t serial, uint32_t time, uint32_t button, uint32_t state)
     {
         WTFEmitSignpost(wl_pointer, WaylandButtonEvent);
 
         auto& seat = *static_cast<WaylandSeat*>(data);
         if (!seat.m_pointer.toplevel)
             return;
+
+        // A drag starts with the serial of the press holding the pointer.
+        seat.m_pointer.buttonSerial = state ? serial : 0;
 
         switch (button) {
         case BTN_LEFT:
