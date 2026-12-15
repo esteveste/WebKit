@@ -483,6 +483,9 @@ void PointerCaptureController::pointerEventWillBeDispatched(const PointerEvent& 
         return;
 
     capturingData->pointerIsPressed = isPointerdown;
+    // A new press after a pointercancel: the pointer is active again (a mouse keeps its data).
+    if (isPointerdown)
+        capturingData->state = CapturingData::State::Ready;
 
     if (event.pointerType() == touchPointerEventType() && isPointerdown) {
         // https://w3c.github.io/pointerevents/#implicit-pointer-capture
@@ -570,6 +573,9 @@ void PointerCaptureController::cancelPointer(PointerID pointerId, const IntPoint
 
     capturingData->pendingTargetOverride = nullptr;
     capturingData->state = CapturingData::State::Cancelled;
+    // A cancelled pointer is no longer pressed: its release may never come (a drag that
+    // started takes it), and the next press is a pointerdown, not a chorded pointermove.
+    capturingData->pointerIsPressed = false;
 
 #if ENABLE(TOUCH_EVENTS) && (PLATFORM(IOS_FAMILY) || PLATFORM(WPE) || PLATFORM(GTK))
     capturingData->previousTarget = nullptr;
