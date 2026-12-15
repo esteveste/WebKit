@@ -32,8 +32,10 @@
 #include <WebCore/IntPoint.h>
 #include <WebCore/SelectionData.h>
 #include <wpe/wpe-platform.h>
+#include <wtf/CheckedPtr.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Noncopyable.h>
+#include <wtf/RunLoop.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/glib/GRefPtr.h>
 #include <wtf/text/StringBuilder.h>
@@ -46,9 +48,10 @@ namespace WebKit {
 
 // The target side of drag and drop over a view on the WPE Platform: GTK 4's
 // DropTarget (DropTargetGtk4.cpp) on WPEDrop and its events.
-class DropTargetWPE {
+class DropTargetWPE : public CanMakeCheckedPtr<DropTargetWPE> {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(DropTargetWPE);
     WTF_MAKE_NONCOPYABLE(DropTargetWPE);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(DropTargetWPE);
 public:
     explicit DropTargetWPE(WKWPE::View&);
     ~DropTargetWPE();
@@ -64,6 +67,7 @@ private:
     void drop(WebCore::IntPoint&&);
     void loadData(const char* format, CompletionHandler<void(GRefPtr<GBytes>&&)>&&);
     void didLoadData();
+    void updateTimerFired();
     WebCore::DragData dragData() const;
 
     WKWPE::View& m_view;
@@ -76,6 +80,7 @@ private:
     StringBuilder m_uriListBuilder;
     bool m_entered { false };
     bool m_dropPending { false };
+    RunLoop::Timer m_updateTimer;
 };
 
 } // namespace WebKit

@@ -42,8 +42,16 @@
 namespace WebKit {
 using namespace WebCore;
 
+// HTML's drag-and-drop processing model updates the drag every 350 ms
+// (±200 ms) whether the pointer moves or not; AppKit sends draggingUpdated
+// periodically too. Wayland sends a motion only when the pointer moves, so
+// the view updates itself: after the drag entered with its data, WebCore
+// fires dragover only at the next update.
+static constexpr Seconds dragUpdateInterval { 350_ms };
+
 DropTargetWPE::DropTargetWPE(WKWPE::View& view)
     : m_view(view)
+    , m_updateTimer(RunLoop::mainSingleton(), "DropTargetWPE::UpdateTimer"_s, this, &DropTargetWPE::updateTimerFired)
 {
 }
 
@@ -275,6 +283,7 @@ void DropTargetWPE::enter(IntPoint&& position)
     auto data = dragData();
     page.dragEntered(data);
     m_entered = true;
+    m_updateTimer.startRepeating(dragUpdateInterval);
 }
 
 void DropTargetWPE::update(IntPoint&& position)
@@ -283,6 +292,16 @@ void DropTargetWPE::update(IntPoint&& position)
     if (m_cancellable)
         return;
 
+    auto data = dragData();
+    m_view.page().dragUpdated(data);
+    if (m_entered)
+        m_updateTimer.startRepeating(dragUpdateInterval);
+}
+
+void DropTargetWPE::updateTimerFired()
+{
+    if (!m_entered || !m_position || m_cancellable)
+        return;
     auto data = dragData();
     m_view.page().dragUpdated(data);
 }
@@ -304,6 +323,7 @@ void DropTargetWPE::didPerformAction()
 void DropTargetWPE::leave()
 {
     g_cancellable_cancel(m_cancellable.get());
+    m_updateTimer.stop();
 
     if (m_entered) {
         auto& page = m_view.page();
@@ -329,6 +349,7 @@ void DropTargetWPE::drop(IntPoint&& position)
         return;
     }
 
+    m_updateTimer.stop();
     auto& page = m_view.page();
     auto data = dragData();
     if (!m_entered)
