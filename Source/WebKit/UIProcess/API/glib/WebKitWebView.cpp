@@ -4664,7 +4664,7 @@ static Vector<std::pair<String, JavaScriptEvaluationResult>> parseAsyncFunctionA
     return argumentsVector;
 }
 
-static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webView, const char* body, gssize length, GVariant* arguments, const char* worldName, const char* sourceURI, RunJavascriptReturnType returnType, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webView, const char* body, gssize length, GVariant* arguments, const char* worldName, const char* sourceURI, RunJavascriptReturnType returnType, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData, ForceUserGesture forceUserGesture = ForceUserGesture::Yes)
 {
     g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
     g_return_if_fail(body);
@@ -4687,7 +4687,7 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
         URL({ }, String::fromUTF8(sourceURI)),
         RunAsAsyncFunction::Yes,
         WTF::move(argumentsVector),
-        ForceUserGesture::Yes,
+        forceUserGesture,
         RemoveTransientActivation::Yes
     };
     webkitWebViewRunJavaScriptWithParams(webView, WTF::move(params), worldName, returnType, WTF::move(task));
@@ -4768,6 +4768,30 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
 void webkit_web_view_call_async_javascript_function(WebKitWebView* webView, const char* body, gssize length, GVariant* arguments, const char* worldName, const char* sourceURI, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
 {
     webkitWebViewCallAsyncJavascriptFunctionInternal(webView, body, length, arguments, worldName, sourceURI, RunJavascriptReturnType::JSCValue, cancellable, callback, userData);
+}
+
+/**
+ * webkit_web_view_call_async_javascript_function_without_user_gesture:
+ * @web_view: a #WebKitWebView
+ * @body: the function body
+ * @length: length of @body, or -1 if @body is a nul-terminated string
+ * @arguments: (nullable): a #GVariant with format `a{sv}` storing the function arguments, or %NULL
+ * @world_name: (nullable): the name of a #WebKitScriptWorld or %NULL to use the default
+ * @source_uri: (nullable): the source URI
+ * @cancellable: (nullable): a #GCancellable or %NULL to ignore
+ * @callback: (scope async): a #GAsyncReadyCallback to call when the script finished
+ * @user_data: the data to pass to callback function
+ *
+ * As webkit_web_view_call_async_javascript_function(), but the function runs as a
+ * script of the page would, with no user gesture (see
+ * webkit_web_view_evaluate_javascript_without_user_gesture()). Finish it with
+ * webkit_web_view_call_async_javascript_function_finish().
+ *
+ * Since: 2.54
+ */
+void webkit_web_view_call_async_javascript_function_without_user_gesture(WebKitWebView* webView, const char* body, gssize length, GVariant* arguments, const char* worldName, const char* sourceURI, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+{
+    webkitWebViewCallAsyncJavascriptFunctionInternal(webView, body, length, arguments, worldName, sourceURI, RunJavascriptReturnType::JSCValue, cancellable, callback, userData, ForceUserGesture::No);
 }
 
 /**
